@@ -12,8 +12,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # The guest CPU is deliberately buildable without SDL, networking, graphics, or desktop services.
 # xbyak emits x86-64 machine code; every other architecture uses the interpreter-only backend.
 set(G2C_PPC_JIT_DEFAULT OFF)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" OR
-   (MSVC AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64"))
+if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+   (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR
+    (MSVC AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64")))
     set(G2C_PPC_JIT_DEFAULT ON)
 endif()
 option(G2C_ENABLE_PPC_JIT "Build the x86-64 PowerPC block JIT" ${G2C_PPC_JIT_DEFAULT})
@@ -191,6 +192,7 @@ if(WIN32)
     target_link_libraries(g2c_runtime PUBLIC ole32 oleaut32)
 endif()
 if(MSVC)
+    target_compile_options(g2c_guest_cpu PUBLIC /utf-8 /permissive- /W3)
     target_compile_options(g2c_runtime PUBLIC /utf-8 /permissive- /W3)
 endif()
 
@@ -317,7 +319,7 @@ if(MSVC)
     target_link_options(Galaxy2Coop PRIVATE "/MAP:${CMAKE_BINARY_DIR}/Galaxy2Coop.map")
 endif()
 if(MSVC)
-    set_target_properties(g2c_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    set_target_properties(g2c_guest_cpu g2c_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
     target_link_options(Galaxy2Coop PRIVATE $<$<CONFIG:Release>:/LTCG>)
 endif()
 # Optional executable icon, kept out of the repository (see tools/make_icon.py).
