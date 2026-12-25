@@ -9,14 +9,48 @@ on:
 
 jobs:
   arm64-interpreter-core:
-    name: ARM64 interpreter-only guest core
-    runs-on: ubuntu-24.04-arm
+    name: ARM64 interpreter-only guest core (Linux cross-build)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Configure guest CPU core
-        run: cmake -S . -B build/guest-cpu -DG2C_BUILD_GUEST_CPU_ONLY=ON -DG2C_ENABLE_PPC_JIT=OFF
-      - name: Build guest CPU core
-        run: cmake --build build/guest-cpu --target g2c_guest_cpu --parallel 2
+      - name: Install ARM64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+      - name: Configure ARM64 guest CPU core
+        run: |
+          cmake -S . -B build/guest-cpu-arm64 -G Ninja \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DG2C_BUILD_GUEST_CPU_ONLY=ON \
+            -DG2C_ENABLE_PPC_JIT=OFF
+      - name: Build ARM64 guest CPU core
+        run: cmake --build build/guest-cpu-arm64 --target g2c_guest_cpu --parallel 2
+
+  ios-sdk-interpreter-core:
+    name: iOS SDK arm64 interpreter-only guest core
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode toolchain
+        run: |
+          xcode-select -p
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+      - name: Configure iOS device SDK core
+        run: |
+          cmake -S . -B build/ios-device -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DG2C_BUILD_GUEST_CPU_ONLY=ON \
+            -DG2C_ENABLE_PPC_JIT=OFF
+      - name: Build iOS device static library
+        run: cmake --build build/ios-device --config Release --target g2c_guest_cpu -- -sdk iphoneos
 
   windows-x64-desktop:
     name: Windows x64 desktop regression
