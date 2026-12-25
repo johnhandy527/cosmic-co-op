@@ -4,7 +4,13 @@
 
 ## Build an unsigned iOS IPA
 
-The **Apple packaging and co-op smoke tests** workflow builds the actual game with Xcode on a standard GitHub-hosted `macos-15` runner. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:ba58bf29a42963c2355cd95ead1a52571fd400e30f5ba8f3ed62561f50474afd -->
+
+The **Apple packaging and co-op smoke tests** workflow builds the iOS app with Xcode on a standard GitHub-hosted `macos-15-intel` runner, targeting arm64 devices. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 To repeat the probe locally on a Mac with Xcode 16.4, the iOS SDK, CMake 3.24+, Python 3, and Homebrew:
 
