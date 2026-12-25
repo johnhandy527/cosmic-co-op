@@ -16,7 +16,13 @@
 
 <!-- coderabbit-ai-generated-section:v1:aefea519d21d39e70321f28abf1cb137e659fe0ae3b258bf6bb1c0b61c3cdced -->
 
-The **Apple packaging and co-op smoke tests** workflow builds the iOS app with Xcode 26.3 on the standard GitHub-hosted `macos-15-intel` runner, targeting arm64 devices. It checks for Intel macOS 15.8.3 and stops if GitHub updates the image to another version. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b87237925cecf64770552209ac3df8feed3aef4ecb14d98f7425ba58dc572bde -->
+
+The **iOS IPA packaging** workflow builds the iOS app with Xcode 26.3 on the standard GitHub-hosted `macos-15-intel` runner, targeting arm64 devices. It checks for Intel macOS 15.8.3 and stops if GitHub updates the image to another version. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -70,7 +76,13 @@ cmake --build build/desktop --config Release --parallel 3
 ctest --test-dir build/desktop -C Release --output-on-failure
 ```
 
-The workflow runs the co-op test on each desktop OS. It checks the real client handshake, the host's save transfer, world events in both directions, and disconnects, on loopback by direct IP and forced relay. This does not exercise the iOS app or mixed-device gameplay.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:37671659f830125c59f64fafaa54ade743f2479e43e27806c6a6584dd209c0c8 -->
+
+The **Desktop co-op smoke tests** workflow runs the co-op test on each desktop OS. It checks the real client handshake, the host's save transfer, world events in both directions, and disconnects, on loopback by direct IP and forced relay. This does not exercise the iOS app or mixed-device gameplay.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Verify crossplay on devices
 
