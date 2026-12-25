@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <xmmintrin.h>
+#include "host_float.hpp"
 
 namespace g2c {
 
@@ -251,11 +251,13 @@ void GxWorker::replay(const Chunk& chunk) {
         }
         default: {  // OpDraw, OpDrawRuns
             const u32 count = p[2];
+#if G2C_HOST_X64
             // The parser wrote what follows on another core: start fetching the next kilobyte (the
             // next draw, usually) so it arrives while this one is processed.
             if (const u32* next = p + 3 + count * kVertexWords; next < end) {
                 for (u32 k = 0; k < 1024; k += 64) _mm_prefetch(reinterpret_cast<const char*>(next) + k, _MM_HINT_T0);
             }
+#endif
             if (p[0] == OpDrawRuns) {
                 const u32 runs = p[1];
                 mTarget.drawRuns(st, p + 3 + count * kVertexWords, runs, GxVertices(reinterpret_cast<const GxVertex*>(p + 3), count));
@@ -272,7 +274,7 @@ void GxWorker::replay(const Chunk& chunk) {
 
 void GxWorker::run() {
     // This thread only runs renderer code: treat denormals as zero (they cost ~150 cycles each).
-    _mm_setcsr(_mm_getcsr() | 0x8040);
+    setHostFlushToZero(true);
     for (;;) {
         std::unique_ptr<Chunk> chunk;
         {

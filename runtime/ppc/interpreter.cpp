@@ -51,8 +51,12 @@ Interpreter::Interpreter(CpuContext& ctx) : c(ctx), mHookFlag((kCodeEnd - kCodeB
 Interpreter::~Interpreter() = default;
 
 void Interpreter::enableJit(bool on) {
+#if G2C_HAS_JIT
     if (on && !mJit) mJit = std::make_unique<Jit>(c, *this);
     if (!on) mJit.reset();
+#else
+    (void)on;
+#endif
 }
 
 bool Interpreter::isHooked(u32 addr) const { return inCode(addr) && mHookFlag[(addr - kCodeBase) / 4]; }

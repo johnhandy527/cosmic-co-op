@@ -21,6 +21,12 @@
 
 #include "cpu.hpp"
 
+#if (defined(_M_X64) || defined(__x86_64__)) && !defined(G2C_INTERPRETER_ONLY)
+#define G2C_HAS_JIT 1
+#else
+#define G2C_HAS_JIT 0
+#endif
+
 #include <memory>
 #include <string>
 #include <unordered_map>

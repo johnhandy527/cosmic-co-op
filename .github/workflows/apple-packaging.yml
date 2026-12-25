@@ -1,0 +1,93 @@
+name: Apple packaging and co-op smoke tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/apple-packaging.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'runtime/**'
+      - 'src/**'
+      - 'tools/build_metal.py'
+      - 'tools/package_ios.sh'
+      - 'tools/coop_net_test.cpp'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-ipa:
+    name: iOS unsigned IPA (Xcode)
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shader translator and check Apple SDK
+        run: |
+          brew install spirv-cross
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --find metal
+      - name: Configure device build
+        run: |
+          cmake -S . -B build/ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DG2C_LIFT_GAME_CODE=OFF \
+            -DG2C_VERSION=0.9.7 \
+            -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 \
+            -DG2C_BIN_DIR="$PWD/build/ios/app"
+      - name: Build actual game target, including Metal libraries
+        run: cmake --build build/ios --config Release --target Galaxy2Coop --parallel 3
+      - name: Validate and package IPA
+        run: |
+          mkdir -p dist
+          app="$(find build/ios/app -type d -name Galaxy2Coop.app -print)"
+          bash tools/package_ios.sh "$app" dist/Galaxy2Coop-iOS-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Galaxy2Coop-iOS-unsigned
+          path: dist/Galaxy2Coop-iOS-unsigned.ipa
+          if-no-files-found: error
+
+  desktop-smoke:
+    name: Co-op smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libasound2-dev
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: brew install spirv-cross
+      - name: Configure
+        shell: bash
+        run: |
+          options=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            options+=(-A x64)
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            options+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+          fi
+          cmake -S . -B build/desktop -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DG2C_LIFT_GAME_CODE=OFF -DG2C_NETWORK_TESTS=ON \
+            -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 "${options[@]}"
+      - name: Build game and test
+        run: cmake --build build/desktop --config Release --parallel 3
+      - name: Check real ENet clients and room relay
+        run: ctest --test-dir build/desktop -C Release --output-on-failure

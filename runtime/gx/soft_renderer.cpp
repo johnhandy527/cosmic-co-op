@@ -1,7 +1,7 @@
 #include "soft_renderer.hpp"
 
 #include <algorithm>
-#include <xmmintrin.h>
+#include "host_float.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -369,12 +369,12 @@ void SoftRenderer::draw(const GxState& st, GxPrim prim, GxVertices verts) {
     std::vector<GxClipVert> cv(verts.size());
     GxXform xf;
     xf.setup(st);
-    const unsigned csr = _mm_getcsr();
-    _mm_setcsr(csr | 0x8040);  // FTZ/DAZ like the GPU backend (denormals are ~100x slower)
+    const auto control = hostFloatControl();
+    setHostFlushToZero(true);  // FTZ/DAZ like the GPU backend (denormals are ~100x slower)
     for (std::size_t i = 0; i < verts.size(); i++) {
         xf.transform(verts[i], cv[i]);
     }
-    _mm_setcsr(csr);
+    setHostFloatControl(control);
     gxForEachTriangle(prim, cv.size(), [&](std::size_t i0, std::size_t i1, std::size_t i2) { triangle(st, ds, cv[i0], cv[i1], cv[i2]); });
 }
 

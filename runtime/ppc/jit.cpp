@@ -2,7 +2,9 @@
 
 #include "interpreter.hpp"
 
+#if G2C_HAS_JIT
 #include <xbyak/xbyak.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -19,6 +21,7 @@ namespace g2c {
 
 u64 gJitFallbackHist[65536] = {};
 
+#if G2C_HAS_JIT
 namespace {
 
 constexpr u32 kMaxBlock = 64;
@@ -75,6 +78,8 @@ struct PsqScales {
 const PsqScales kPsqScales;
 
 }  // namespace
+
+#endif
 
 // Primary opcode in the high bits, the extended opcode that tells instructions apart below.
 u32 jitOpKey(u32 w) {
@@ -147,6 +152,7 @@ std::string jitOpName(u32 key) {
     return "op " + std::to_string(op) + " xo " + std::to_string(sub);
 }
 
+#if G2C_HAS_JIT
 namespace {
 
 inline u32 mask32(u32 mb, u32 me) {
@@ -1879,5 +1885,15 @@ Jit::Block* Jit::compile(u32 pc, const u32* words, u32 count) {
     mBlocks.push_back(std::move(blk));
     return mBlocks.back().get();
 }
+
+#else
+// No executable memory is allocated on interpreter-only hosts.
+struct JitEmitter {};
+Jit::~Jit() = default;
+Jit::Block* Jit::lookup(u32) { return nullptr; }
+void Jit::invalidateAll() {}
+void Jit::invalidateRange(u32, u32) {}
+u32 Jit::guestAt(const void*) const { return 0; }
+#endif
 
 }  // namespace g2c

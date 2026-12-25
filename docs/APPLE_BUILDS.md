@@ -1,0 +1,47 @@
+<!-- coderabbit-ai-generated:v1 -->
+
+# iOS packaging and desktop crossplay
+
+## Build an unsigned iOS IPA
+
+The **Apple packaging and co-op smoke tests** workflow builds the actual game with Xcode on a standard GitHub-hosted `macos-15` runner. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+
+To repeat the probe locally on a Mac with Xcode 16.4, the iOS SDK, CMake 3.24+, Python 3, and Homebrew:
+
+```bash
+brew install spirv-cross
+export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+cmake -S . -B build/ios -G Xcode \
+  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+  -DG2C_LIFT_GAME_CODE=OFF -DG2C_VERSION=0.9.7 \
+  -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 \
+  -DG2C_BIN_DIR="$PWD/build/ios/app"
+cmake --build build/ios --config Release --target Galaxy2Coop --parallel 3
+mkdir -p dist
+bash tools/package_ios.sh "$(find build/ios/app -type d -name Galaxy2Coop.app -print)" \
+  dist/Galaxy2Coop-iOS-unsigned.ipa
+```
+
+For device testing, generate a separate Xcode build with signing enabled, a bundle ID you control (`G2C_IOS_BUNDLE_ID`), and your development team. The probe targets arm64 iPhones and iPads running iOS/iPadOS 16 or later. Rendering uses Metal and guest code uses the PowerPC interpreter. Play with a paired game controller; menu touch and text entry use the system. Device performance and gameplay still need verification.
+
+Launch the signed app once, then open **Files > On My iPhone/iPad > Cosmic Co-op**. Copy your own USA SB4E01 disc image there as `game.rvz`; return to the app and tap **Import game.rvz**. Alternatively, copy your extracted disc as a folder named `game_data` with `sys` and `files` directly inside it, then relaunch. The workflow never takes a game image or bundles lifted game code.
+
+## Build and check desktop clients
+
+Windows uses the [existing build instructions](../README.md#building-from-source). For macOS, install Xcode and `spirv-cross` via Homebrew. For Linux, install the C++ toolchain, CMake, Python 3, SDL build dependencies for X11 or Wayland, and a Vulkan driver for play. Use `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` on macOS.
+
+```bash
+cmake -S . -B build/desktop -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DG2C_LIFT_GAME_CODE=OFF \
+  -DG2C_NETWORK_TESTS=ON -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016
+cmake --build build/desktop --config Release --parallel 3
+ctest --test-dir build/desktop -C Release --output-on-failure
+```
+
+The workflow runs the co-op test on each desktop OS. It checks the real client handshake, the host's save transfer, world events in both directions, and disconnects, on loopback by direct IP and forced relay. This does not exercise the iOS app or mixed-device gameplay.
+
+## Verify crossplay on devices
+
+Build all clients from the same revision (the wire protocol is currently 27) and import your own SB4E01 game data on each. Use the same room server on every device for room codes. Test a desktop host with an iOS guest and then an iOS host with a desktop guest; repeat for Windows, Linux, and macOS. Check that the guest loads the host's level and that each player can move, interact with a shared switch, and disconnect. Repeat over a LAN with the host's IP and UDP port, allowing local network access on iOS when prompted. The room server and ENet protocol are unchanged.

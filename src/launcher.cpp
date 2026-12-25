@@ -41,7 +41,7 @@ GameDataImporter::~GameDataImporter() {
 bool GameDataImporter::hasValidGameData() const {
     const fs::path dol = mGameDataDir / "sys" / "main.dol";
     std::error_code ec;
-    return fs::is_regular_file(dol, ec) && sha1_of_file(dol) == kExpectedDolSha1;
+    return fs::is_regular_file(dol, ec) && fs::is_directory(mGameDataDir / "files", ec) && sha1_of_file(dol) == kExpectedDolSha1;
 }
 
 void GameDataImporter::start(const fs::path& extractedRoot) {

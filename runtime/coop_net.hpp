@@ -439,6 +439,7 @@ private:
     void setPlayer(const CoopPlayerInfo& p);
     void removePlayer(u8 id);
     void publish();
+    u64 mLastPublishNs = 0;
 
     std::mutex mLock;  // the queued commands, the name and the published status
     std::deque<Command> mCommands;
