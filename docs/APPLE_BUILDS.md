@@ -12,7 +12,13 @@
 
 <!-- coderabbit-ai-generated-section:v1:b4d97293337d033e396eedb84edd4b560c7771193b1a08105b2a0f8732606cd0 -->
 
-The **Apple packaging and co-op smoke tests** workflow builds the iOS app with Xcode 26.6 on a standard GitHub-hosted `macos-26-intel` runner, targeting arm64 devices. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:aefea519d21d39e70321f28abf1cb137e659fe0ae3b258bf6bb1c0b61c3cdced -->
+
+The **Apple packaging and co-op smoke tests** workflow builds the iOS app with Xcode 26.3 on the standard GitHub-hosted `macos-15-intel` runner, targeting arm64 devices. It checks for Intel macOS 15.8.3 and stops if GitHub updates the image to another version. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -22,11 +28,15 @@ The **Apple packaging and co-op smoke tests** workflow builds the iOS app with X
 
 <!-- coderabbit-ai-generated-section:v1:e5fbd5d66729f3f9cc3362974d076387d24106fb167d3dc1ff60e8dd6a94a5c9 -->
 
-To repeat the probe locally on a Mac with Xcode 26.6, the iOS SDK, CMake 3.24+, Python 3, and Homebrew:
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b7ecda294914f3261fc911012375ff2bee3d8e2c987307ab4e2c407f29e70313 -->
+
+To repeat the probe locally on a Mac with Xcode 26.3, the iOS SDK, CMake 3.24+, Python 3, and Homebrew:
 
 ```bash
 brew install spirv-cross
-export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
 cmake -S . -B build/ios -G Xcode \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
@@ -39,6 +49,8 @@ mkdir -p dist
 bash tools/package_ios.sh "$(find build/ios/app -type d -name Galaxy2Coop.app -print)" \
   dist/Galaxy2Coop-iOS-unsigned.ipa
 ```
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
