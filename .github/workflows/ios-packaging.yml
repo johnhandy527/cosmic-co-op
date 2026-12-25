@@ -69,4 +69,3 @@ jobs:
           name: Galaxy2Coop-iOS-unsigned
           path: dist/Galaxy2Coop-iOS-unsigned.ipa
           if-no-files-found: error
-
