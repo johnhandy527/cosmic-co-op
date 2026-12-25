@@ -5,6 +5,9 @@
 
 namespace g2c {
 
+// The stub never allocates an emitter, but Jit's unique_ptr member needs a complete type here.
+struct JitEmitter {};
+
 u64 gJitFallbackHist[65536] = {};
 
 u32 jitOpKey(u32 word) {
