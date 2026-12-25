@@ -17,7 +17,7 @@ u32 jitOpKey(u32 word) {
 
 std::string jitOpName(u32) { return "interpreter"; }
 
-Jit::Jit(CpuContext&, Interpreter&) {}
+Jit::Jit(CpuContext& cpu, Interpreter& interpreter) : c(cpu), mInterp(interpreter) {}
 Jit::~Jit() = default;
 
 Jit::Block* Jit::lookup(u32) { return nullptr; }
