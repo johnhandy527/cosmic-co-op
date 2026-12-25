@@ -9,6 +9,51 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# The guest CPU is deliberately buildable without SDL, networking, graphics, or desktop services.
+# xbyak emits x86-64 machine code; every other architecture uses the interpreter-only backend.
+set(G2C_PPC_JIT_DEFAULT OFF)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" OR
+   (MSVC AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64"))
+    set(G2C_PPC_JIT_DEFAULT ON)
+endif()
+option(G2C_ENABLE_PPC_JIT "Build the x86-64 PowerPC block JIT" ${G2C_PPC_JIT_DEFAULT})
+option(G2C_BUILD_GUEST_CPU_ONLY "Configure only the SDL-free guest CPU/interpreter library" OFF)
+if(G2C_ENABLE_PPC_JIT AND NOT G2C_PPC_JIT_DEFAULT)
+    message(FATAL_ERROR "G2C_ENABLE_PPC_JIT requires an x86/x86-64 target; use the interpreter backend on ARM64")
+endif()
+
+include(FetchContent)
+if(G2C_ENABLE_PPC_JIT)
+    FetchContent_Declare(xbyak
+        GIT_REPOSITORY https://github.com/herumi/xbyak.git
+        GIT_TAG v7.07
+        GIT_SHALLOW TRUE)
+    FetchContent_GetProperties(xbyak)
+    if(NOT xbyak_POPULATED)
+        FetchContent_Populate(xbyak)
+    endif()
+    set(G2C_PPC_JIT_SOURCE runtime/ppc/jit.cpp runtime/ppc/jit_test.cpp)
+else()
+    set(G2C_PPC_JIT_SOURCE runtime/ppc/jit_stub.cpp)
+endif()
+
+add_library(g2c_guest_cpu STATIC
+    runtime/dispatch.cpp
+    runtime/dol.cpp
+    runtime/ppc/interpreter.cpp
+    ${G2C_PPC_JIT_SOURCE})
+target_include_directories(g2c_guest_cpu PUBLIC runtime)
+if(G2C_ENABLE_PPC_JIT)
+    target_include_directories(g2c_guest_cpu PRIVATE ${xbyak_SOURCE_DIR})
+    target_compile_definitions(g2c_guest_cpu PUBLIC G2C_HAS_PPC_JIT=1)
+else()
+    target_compile_definitions(g2c_guest_cpu PUBLIC G2C_HAS_PPC_JIT=0)
+endif()
+if(G2C_BUILD_GUEST_CPU_ONLY)
+    message(STATUS "Galaxy2Coop: configuring the SDL-free guest CPU/interpreter target only")
+    return()
+endif()
+
 # ---------------------------------------------------------------- options
 set(G2C_DOL "${CMAKE_CURRENT_SOURCE_DIR}/bin/game_data/sys/main.dol" CACHE FILEPATH
     "Path to YOUR OWN SMG2 (SB4E01) main.dol; lifted at build time, never committed")
@@ -33,10 +78,6 @@ FetchContent_Declare(SDL3
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.91.9
-    GIT_SHALLOW TRUE)
-FetchContent_Declare(xbyak
-    GIT_REPOSITORY https://github.com/herumi/xbyak.git
-    GIT_TAG v7.07
     GIT_SHALLOW TRUE)
 FetchContent_Declare(zstd
     GIT_REPOSITORY https://github.com/facebook/zstd.git
@@ -73,10 +114,6 @@ file(GLOB G2C_ZSTD_SRCS "${zstd_SOURCE_DIR}/lib/common/*.c" "${zstd_SOURCE_DIR}/
 add_library(g2c_zstd STATIC ${G2C_ZSTD_SRCS})
 target_include_directories(g2c_zstd PUBLIC "${zstd_SOURCE_DIR}/lib")
 target_compile_definitions(g2c_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
-FetchContent_GetProperties(xbyak)
-if(NOT xbyak_POPULATED)
-    FetchContent_Populate(xbyak)
-endif()
 FetchContent_GetProperties(SDL3)
 if(NOT sdl3_POPULATED)
     FetchContent_Populate(SDL3)
@@ -112,8 +149,6 @@ target_link_libraries(imgui PUBLIC SDL3::SDL3-static)
 
 # ---------------------------------------------------------------- runtime
 add_library(g2c_runtime STATIC
-    runtime/dispatch.cpp
-    runtime/dol.cpp
     runtime/machine.cpp
     runtime/qol_hooks.cpp
     runtime/characters.cpp
@@ -147,12 +182,9 @@ add_library(g2c_runtime STATIC
     runtime/gx/soft_renderer.cpp
     runtime/gx/texture.cpp
     runtime/mmio.cpp
-    runtime/symbols.cpp
-    runtime/ppc/interpreter.cpp
-    runtime/ppc/jit.cpp
-    runtime/ppc/jit_test.cpp)
-target_include_directories(g2c_runtime PUBLIC runtime ${xbyak_SOURCE_DIR})
-target_link_libraries(g2c_runtime PUBLIC SDL3::SDL3-static g2c_enet)
+    runtime/symbols.cpp)
+target_include_directories(g2c_runtime PUBLIC runtime)
+target_link_libraries(g2c_runtime PUBLIC g2c_guest_cpu SDL3::SDL3-static g2c_enet)
 # the room server built into the game (the standalone tool leaves this undefined)
 set_source_files_properties(tools/coop_relay/coop_relay.cpp PROPERTIES COMPILE_DEFINITIONS COOP_RELAY_EMBED)
 if(WIN32)
