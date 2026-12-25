@@ -19,10 +19,10 @@ permissions:
 jobs:
   ios-ipa:
     name: iOS unsigned IPA (Xcode)
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 35
     env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: Install shader translator and check Apple SDK

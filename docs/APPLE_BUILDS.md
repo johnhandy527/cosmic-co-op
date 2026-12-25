@@ -8,15 +8,25 @@
 
 <!-- coderabbit-ai-generated-section:v1:ba58bf29a42963c2355cd95ead1a52571fd400e30f5ba8f3ed62561f50474afd -->
 
-The **Apple packaging and co-op smoke tests** workflow builds the iOS app with Xcode on a standard GitHub-hosted `macos-15-intel` runner, targeting arm64 devices. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b4d97293337d033e396eedb84edd4b560c7771193b1a08105b2a0f8732606cd0 -->
+
+The **Apple packaging and co-op smoke tests** workflow builds the iOS app with Xcode 26.6 on a standard GitHub-hosted `macos-26-intel` runner, targeting arm64 devices. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-To repeat the probe locally on a Mac with Xcode 16.4, the iOS SDK, CMake 3.24+, Python 3, and Homebrew:
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e5fbd5d66729f3f9cc3362974d076387d24106fb167d3dc1ff60e8dd6a94a5c9 -->
+
+To repeat the probe locally on a Mac with Xcode 26.6, the iOS SDK, CMake 3.24+, Python 3, and Homebrew:
 
 ```bash
 brew install spirv-cross
-export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
 cmake -S . -B build/ios -G Xcode \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
@@ -29,6 +39,8 @@ mkdir -p dist
 bash tools/package_ios.sh "$(find build/ios/app -type d -name Galaxy2Coop.app -print)" \
   dist/Galaxy2Coop-iOS-unsigned.ipa
 ```
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 For device testing, generate a separate Xcode build with signing enabled, a bundle ID you control (`G2C_IOS_BUNDLE_ID`), and your development team. The probe targets arm64 iPhones and iPads running iOS/iPadOS 16 or later. Rendering uses Metal and guest code uses the PowerPC interpreter. Play with a paired game controller; menu touch and text entry use the system. Device performance and gameplay still need verification.
 
