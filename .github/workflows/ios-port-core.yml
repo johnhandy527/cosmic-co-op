@@ -1,0 +1,29 @@
+name: iOS port core portability
+
+on:
+  push:
+    branches: [ios-port]
+  pull_request:
+    branches: [ios-port]
+  workflow_dispatch:
+
+jobs:
+  arm64-interpreter-core:
+    name: ARM64 interpreter-only guest core
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure guest CPU core
+        run: cmake -S . -B build/guest-cpu -DG2C_BUILD_GUEST_CPU_ONLY=ON -DG2C_ENABLE_PPC_JIT=OFF
+      - name: Build guest CPU core
+        run: cmake --build build/guest-cpu --target g2c_guest_cpu --parallel 2
+
+  windows-x64-desktop:
+    name: Windows x64 desktop regression
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure desktop build
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DG2C_ENABLE_PPC_JIT=ON
+      - name: Build desktop executable
+        run: cmake --build build --config Release --target Galaxy2Coop --parallel 2
