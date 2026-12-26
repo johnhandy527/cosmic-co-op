@@ -1,0 +1,82 @@
+"""Disc-free tests of the Windows artifact staging and dependency guard."""
+import importlib.util
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location(
+    "package_windows", Path(__file__).with_name("package_windows.py"))
+package = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package)
+
+
+class WindowsPackageTest(unittest.TestCase):
+    def test_stage_excludes_all_unlisted_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("Galaxy2Coop.exe", *(f"data/{n}" for n in package.METADATA),
+                         "game_data/sys/main.dol", "saves/private.bin", "extra.dll"):
+                path = root / "bin" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("invented test content")
+            (root / "docs").mkdir()
+            (root / "docs/WINDOWS_DOWNLOAD.md").write_text("instructions")
+            for dep, name in package.LICENSES.items():
+                path = root / "build/_deps" / f"{dep}-src" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("test notice")
+            output = root / "out"
+            package.stage(root, root / "build", output)
+            names = {p.relative_to(output).as_posix()
+                     for p in output.rglob("*") if p.is_file()}
+            expected = {"Galaxy2Coop.exe", "README.txt", "SHA256SUMS.txt",
+                        *(f"data/{n}" for n in package.METADATA),
+                        *(f"licenses/{d}-{n}" for d, n in package.LICENSES.items())}
+            self.assertEqual(names, expected)
+            self.assertEqual(len((output / "SHA256SUMS.txt").read_text().splitlines()),
+                             len(expected) - 1)
+            with self.assertRaises(ValueError):
+                package.stage(root, root / "build", output)
+
+    def test_dependency_guard_rejects_installed_developer_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            system32 = Path(tmp)
+            for name in ("KERNEL32.dll", "VCRUNTIME140.dll", "SDL3.dll"):
+                (system32 / name).touch()
+            package.check_system_imports(["KERNEL32.dll", "api-ms-win-core-test.dll"],
+                                         system32)
+            for name in ("VCRUNTIME140.dll", "SDL3.dll", "missing.dll"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    package.check_system_imports([name], system32)
+
+    def test_reads_x64_pe_imports(self):
+        # A wholly invented PE header with one import descriptor.
+        data = bytearray(1024)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<HH", data, 0x84, 0x8664, 1)
+        struct.pack_into("<H", data, 0x94, 240)
+        struct.pack_into("<H", data, 0x98, 0x20B)
+        struct.pack_into("<I", data, 0x98 + 120, 0x1000)
+        struct.pack_into("<IIII", data, 0x98 + 240 + 8, 512, 0x1000, 512, 512)
+        struct.pack_into("<I", data, 512 + 12, 0x1040)
+        data[576:589] = b"KERNEL32.dll\0"
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "invented.exe"
+            exe.write_bytes(data)
+            self.assertEqual(package.imported_dlls(exe), ["KERNEL32.dll"])
+            data[:2] = b"NO"
+            exe.write_bytes(data)
+            with self.assertRaises(ValueError):
+                package.imported_dlls(exe)
+
+    def test_invented_rvz_contains_no_real_dol(self):
+        data = package.synthetic_rvz()
+        self.assertEqual(data[:4], b"RVZ\1")
+        self.assertEqual(data[0x304 + 0x2600:0x304 + 0x2700], bytes(256))
+
+
+if __name__ == "__main__":
+    unittest.main()
