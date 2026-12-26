@@ -27,7 +27,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-24.04, macos-15]
+        # The Mac leg runs on an Intel Mac: Apple Silicon runners (macos-15) were often
+        # unavailable and the job got cancelled unstarted. It builds and tests the x86-64
+        # Mac app; the arm64 game build is covered by the iOS IPA packaging workflow.
+        os: [windows-2022, ubuntu-24.04, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
