@@ -41,7 +41,55 @@ class BuildConfigurationTest(unittest.TestCase):
                     for path in ("'runtime/**'", "'src/**'", "'cmake/**'",
                                  "'CMakeLists.txt'", "'tools/coop_net_test.cpp'"):
                         self.assertIn(path, paths("push"))
+                    if name == "apple-packaging.yml":
+                        self.assertIn("'tools/package_macos.sh'", paths("push"))
                 self.assertNotIn("\nconcurrency:", source)
+
+    def test_macos_packaging_probe_is_intel_xcode_and_checked(self):
+        source = (ROOT / ".github/workflows/apple-packaging.yml").read_text()
+        job = source.split("\n  macos-package:\n", 1)[1].split("\n  desktop-smoke:\n", 1)[0]
+        for required in (
+            "runs-on: macos-15-intel",
+            '"$(uname -m)" != "x86_64"',
+            "Xcode 26.3",
+            "cmake -S . -B build/macos -G Xcode",
+            "-DCMAKE_OSX_ARCHITECTURES=x86_64",
+            "-DG2C_MACOS_BUNDLE=ON",
+            "bash tools/package_macos.sh",
+            "name: Galaxy2Coop-macOS-unsigned",
+            "path: dist/Galaxy2Coop-macOS-unsigned.zip",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, job)
+
+        script = (ROOT / "tools/package_macos.sh").read_text()
+        for required in (
+            "set -euo pipefail",
+            "plutil -lint",
+            "CFBundleExecutable",
+            "CFBundlePackageType",
+            "LSMinimumSystemVersion",
+            "xcrun lipo -archs",
+            "xcrun vtool -show-build",
+            "platform +MACOS$",
+            "Contents/MacOS/data/$resource",
+            "forbidden in game_data main.dol",
+            "embedded.mobileprovision _CodeSignature",
+            "ditto -c -k --keepParent",
+            "unzip -tq",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, script)
+
+        cmake = (ROOT / "CMakeLists.txt").read_text()
+        self.assertIn("option(G2C_MACOS_BUNDLE", cmake)
+        self.assertIn("cmake/macos/Info.plist.in", cmake)
+        plist = (ROOT / "cmake/macos/Info.plist.in").read_text()
+        for key in ("CFBundleExecutable", "CFBundleIdentifier", "CFBundlePackageType",
+                    "CFBundleShortVersionString", "LSMinimumSystemVersion"):
+            with self.subTest(plist_key=key):
+                self.assertIn(f"<key>{key}</key>", plist)
+        self.assertNotIn("LSRequiresIPhoneOS", plist)
 
     def test_core_jobs_have_read_only_permissions_and_timeouts(self):
         source = (ROOT / ".github/workflows/ios-port-core.yml").read_text()

@@ -61,7 +61,8 @@ bash tools/import_regression_test.sh
 ```
 
 The Python suite requires Python 3 and CMake. It checks target-architecture
-selection, shell-free shader command construction, and CI event/timeout policy.
+selection, shell-free shader command construction, CI event/timeout policy, and
+the Intel macOS packaging probe.
 The import suite compiles its generated-fixture harness with a C++20 compiler
 and requires Python 3 and Zstandard development files (`libzstd-dev` on
 Debian/Ubuntu). To enable its optional address/undefined-behavior sanitizers:
@@ -88,7 +89,7 @@ ctest --test-dir build/desktop -C Release -R '^coop-network$' --output-on-failur
 For Windows add `-A x64` when configuring with Visual Studio. For macOS add
 `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` and install the shader translator as
 described in [Apple builds and crossplay](docs/APPLE_BUILDS.md). That guide
-also covers the unsigned iOS app probe and the separate device/crossplay checks.
+also covers the unsigned iOS app and macOS package probes and the separate device/crossplay checks.
 A passing loopback CTest does not verify iOS gameplay or mixed-device crossplay.
 
 The packaging workflows build every PR to `main` (including docs-only PRs),

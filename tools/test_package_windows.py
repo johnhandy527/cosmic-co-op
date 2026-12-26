@@ -16,17 +16,26 @@ spec.loader.exec_module(package)
 class WindowsPackageTest(unittest.TestCase):
     def test_downloads_share_default_room_server(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        expected_jobs = {
+            "ios-port-core.yml": ["windows-x64-desktop"],
+            "ios-packaging.yml": ["ios-ipa"],
+            "apple-packaging.yml": ["macos-package", "desktop-smoke"],
+        }
         defaults = []
-        for filename in ("ios-port-core.yml", "ios-packaging.yml", "apple-packaging.yml"):
+        for filename, job_names in expected_jobs.items():
             source = (workflows / filename).read_text()
-            if filename == "ios-port-core.yml":
-                source = source.split("  windows-x64-desktop:", 1)[1]
-            values = re.findall(r"-DG2C_DEFAULT_RELAY_SERVER=([^\s\"']+)", source)
-            self.assertEqual(len(values), 1, f"{filename}: expected one explicit default relay")
-            if filename == "ios-port-core.yml":
-                self.assertIn(f'"-DG2C_DEFAULT_RELAY_SERVER={values[0]}"', source,
-                              "Quote the full argument: PowerShell can split a dotted value")
-            defaults.append(values[0])
+            parts = re.split(r"(?m)^  ([a-z][a-z0-9-]*):\n", source.split("\njobs:\n", 1)[1])
+            jobs = dict(zip(parts[1::2], parts[2::2]))
+            for job_name in job_names:
+                with self.subTest(workflow=filename, job=job_name):
+                    self.assertIn(job_name, jobs)
+                    job = jobs[job_name]
+                    values = re.findall(r"-DG2C_DEFAULT_RELAY_SERVER=([^\s\"']+)", job)
+                    self.assertEqual(len(values), 1, f"{filename} {job_name}: expected one explicit default relay")
+                    if filename == "ios-port-core.yml":
+                        self.assertIn(f'"-DG2C_DEFAULT_RELAY_SERVER={values[0]}"', job,
+                                      "Quote the full argument: PowerShell can split a dotted value")
+                    defaults.append(values[0])
         self.assertEqual(len(set(defaults)), 1, f"Download relay defaults disagree: {defaults}")
 
     def test_relay_cache_rejects_shell_truncation(self):

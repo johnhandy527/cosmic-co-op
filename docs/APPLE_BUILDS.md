@@ -67,6 +67,32 @@ For device testing, generate a separate Xcode build with signing enabled, a bund
 
 Launch the signed app once, then open **Files > On My iPhone/iPad > Cosmic Co-op**. Copy your own USA SB4E01 disc image there as `game.rvz`; return to the app and tap **Import game.rvz**. Alternatively, copy your extracted disc as a folder named `game_data` with `sys` and `files` directly inside it, then relaunch. The workflow never takes a game image or bundles lifted game code.
 
+## Build an unsigned macOS package
+
+The **macOS unsigned package** job in the desktop packaging workflow builds an x86-64 `Galaxy2Coop.app` with Xcode 26.3 on `macos-15-intel`, targeting macOS 13 or later. It checks for Intel macOS 15.8.3 and Xcode 26.3 and stops if GitHub changes them. It uploads `Galaxy2Coop-macOS-unsigned.zip` after checking the bundle metadata, Intel executable, packaged data and absence of game files. The ZIP is an unsigned build probe. Gatekeeper rejects an unsigned app from another Mac until it is signed and notarized, or opened with **Open** from the shortcut menu.
+
+To repeat the probe locally on an Intel Mac with Xcode 26.3, CMake 3.24+, Python 3, Git, and a C++ compiler:
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+bash tools/install_spirv_cross.sh build/spirv-cross "$PWD/build/spirv-cross-install"
+export PATH="$PWD/build/spirv-cross-install/bin:$PATH"
+cmake -S . -B build/macos -G Xcode \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+  -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DG2C_LIFT_GAME_CODE=OFF \
+  -DG2C_MACOS_BUNDLE=ON -DG2C_VERSION=0.9.7 \
+  -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 \
+  -DG2C_BIN_DIR="$PWD/build/macos/app"
+cmake --build build/macos --config Release --target Galaxy2Coop --parallel 3
+mkdir -p dist
+bash tools/package_macos.sh "$(find build/macos/app -type d -name Galaxy2Coop.app -print)" \
+  dist/Galaxy2Coop-macOS-unsigned.zip
+```
+
+Put your own `game_data` folder and `saves` folder next to the app's executable, inside `Galaxy2Coop.app/Contents/MacOS`, or pass paths on the command line. The probe never takes a game image or bundles lifted game code.
+
 ## Build and check desktop clients
 
 Windows uses the [existing build instructions](../README.md#building-from-source). For macOS, install Xcode and build `spirv-cross` with the helper above. For Linux, install the C++ toolchain, CMake, Python 3, SDL build dependencies for X11 or Wayland, and a Vulkan driver for play. Use `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` on macOS.
@@ -83,7 +109,7 @@ ctest --test-dir build/desktop -C Release --output-on-failure
 
 <!-- coderabbit-ai-generated-section:v1:37671659f830125c59f64fafaa54ade743f2479e43e27806c6a6584dd209c0c8 -->
 
-The **Desktop co-op smoke tests** workflow runs the co-op test on each desktop OS. It checks the real client handshake, the host's save transfer, world events in both directions, and disconnects, on loopback by direct IP and forced relay. This does not exercise the iOS app or mixed-device gameplay.
+The **Desktop co-op smoke tests** workflow runs the co-op test on each desktop OS and builds the unsigned macOS package probe on Intel macOS. The co-op test checks the real client handshake, the host's save transfer, world events in both directions, and disconnects, on loopback by direct IP and forced relay. This does not exercise the iOS app or mixed-device gameplay.
 
 <!-- /coderabbit-ai-generated:v1 -->
 
