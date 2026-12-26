@@ -35,7 +35,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libasound2-dev
+          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libasound2-dev libzstd-dev
+      - name: Check bounded disc parsing and atomic imports with synthetic data
+        if: runner.os == 'Linux'
+        run: |
+          CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" bash tools/import_regression_test.sh
       - name: Install macOS build dependencies
         if: runner.os == 'macOS'
         run: brew install spirv-cross

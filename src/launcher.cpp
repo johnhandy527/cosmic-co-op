@@ -1,7 +1,6 @@
 #include "launcher.hpp"
 
 #include "disc_image.hpp"
-#include "dol.hpp"
 #include "sha1.hpp"
 #include "critical.hpp"
 
@@ -22,14 +21,23 @@ namespace fs = std::filesystem;
 namespace g2c {
 
 std::string sha1_of_file(const fs::path& path) {
-    std::vector<u8> bytes;
-    if (!read_file(path.string(), bytes)) {
-        return {};
-    }
+    // Only used for main.dol verification; bound the allocation on the same
+    // open stream that is read, even if the path changes during verification.
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) return {};
+    const auto end = file.tellg();
+    if (end < 0 || end > (128ll << 20)) return {};
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(end));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) return {};
     return sha1_hex(bytes.data(), bytes.size());
 }
 
-GameDataImporter::GameDataImporter(fs::path gameDataDir) : mGameDataDir(std::move(gameDataDir)) {}
+GameDataImporter::GameDataImporter(fs::path gameDataDir) : mGameDataDir(std::move(gameDataDir)) {
+    // Keep staging/backup siblings even when the caller includes a trailing slash.
+    mGameDataDir = mGameDataDir.lexically_normal();
+    if (mGameDataDir.filename().empty() && mGameDataDir.has_relative_path()) mGameDataDir = mGameDataDir.parent_path();
+}
 
 GameDataImporter::~GameDataImporter() {
     mQuit = true;  // stops a running DolphinTool
@@ -58,7 +66,10 @@ void GameDataImporter::start(const fs::path& extractedRoot) {
         std::lock_guard<std::mutex> g(mMsgLock);
         mMessage = "Verifying main.dol...";
     }
-    mWorker = std::thread([this, extractedRoot] { g2c::guarded("the game data import", [&] { run(extractedRoot); }); });
+    mWorker = std::thread([this, extractedRoot] {
+        if (!g2c::guarded("the game data import", [&] { run(extractedRoot); }))
+            fail("The import could not finish. Check available memory and disk space, then try again.");
+    });
 }
 
 float GameDataImporter::progress() const {
@@ -265,14 +276,64 @@ bool GameDataImporter::viaDolphin(fs::path& root, fs::path& tmp) {
 
 void GameDataImporter::run(fs::path root) {
     fs::path tmp;
-    if (viaDolphin(root, tmp)) import(root);
     std::error_code ec;
+    if (mGameDataDir.empty() || mGameDataDir.filename().empty()) {
+        fail("Choose a game data directory, not a filesystem root.");
+        return;
+    }
+    fs::path staging = mGameDataDir, backup = mGameDataDir;
+    staging += ".importing";
+    backup += ".previous";
+    if (viaDolphin(root, tmp)) {
+        // Never merge files into the visible directory: a crash/copy failure
+        // must not turn sys/main.dol plus a partial files/ into a valid import.
+        const fs::path source = fs::weakly_canonical(root, ec);
+        const fs::path stage = fs::weakly_canonical(staging, ec);
+        const auto relative = source.lexically_relative(stage);
+        if (!relative.empty() && *relative.begin() != "..") {
+            fail("Choose the original disc or extracted folder, not an unfinished import directory.");
+        } else {
+            fs::remove_all(staging, ec);
+            if (ec) {
+                fail("Cannot clear unfinished import: " + ec.message());
+            } else {
+                import(root, staging);
+                if (mState == State::Copying) {
+                    // There is intentionally no Done state until publication.
+                    // Keep the prior directory if import/publication fails.
+                    fs::remove_all(backup, ec);
+                    if (ec) {
+                        fail("Cannot clear previous import backup: " + ec.message());
+                    } else {
+                        const bool hadPrevious = fs::exists(mGameDataDir, ec);
+                        if (!ec && hadPrevious) fs::rename(mGameDataDir, backup, ec);
+                        if (ec) {
+                            fail("Cannot preserve previous game data: " + ec.message());
+                        } else {
+                            fs::rename(staging, mGameDataDir, ec);
+                            if (ec) {
+                                const std::string reason = ec.message();
+                                ec.clear();
+                                if (hadPrevious) fs::rename(backup, mGameDataDir, ec);
+                                fail("Cannot publish imported game data: " + reason +
+                                     (ec ? ". Previous data remains in " + backup.string() : ""));
+                            } else {
+                                mState = State::Done;
+                                fs::remove_all(backup, ec);
+                            }
+                        }
+                    }
+                }
+                fs::remove_all(staging, ec);
+            }
+        }
+    }
     if (!tmp.empty()) fs::remove_all(tmp, ec);
 }
 
-void GameDataImporter::import(fs::path root) {
+void GameDataImporter::import(fs::path root, const fs::path& outRoot) {
     std::error_code ec;
-    // An RVZ disc image: extract it directly into the game data folder.
+    // An RVZ disc image: extract it into the unpublished staging directory.
     if (fs::is_regular_file(root, ec)) {
         mState = State::Copying;
         std::string err;
@@ -284,7 +345,7 @@ void GameDataImporter::import(fs::path root) {
                 mMessage = "Extracting " + name;
             }
         };
-        if (!extractRvz(root, mGameDataDir, "SB4E01", kExpectedDolSha1, progress, err)) {
+        if (!extractRvz(root, outRoot, "SB4E01", kExpectedDolSha1, progress, err)) {
             fail(err);
             return;
         }
@@ -292,7 +353,6 @@ void GameDataImporter::import(fs::path root) {
             std::lock_guard<std::mutex> g(mMsgLock);
             mMessage = "Extracted " + std::to_string(mDone.load()) + " files.";
         }
-        mState = State::Done;
         return;
     }
     // Accept either the extraction root or its parent "DATA" partition folder layout.
@@ -336,9 +396,20 @@ void GameDataImporter::import(fs::path root) {
     }
     mTotal = todo.size();
     mState = State::Copying;
+    fs::create_directories(outRoot / "files", ec);
+    if (ec) {
+        fail("Cannot create imported files directory: " + ec.message());
+        return;
+    }
     for (const fs::path& src : todo) {
-        const fs::path rel = fs::relative(src, root, ec);
-        const fs::path dst = mGameDataDir / rel;
+        // relative() resolves symlink targets, which may be outside root and
+        // yield ../ paths that escape staging. Preserve the enumerated name.
+        const fs::path rel = src.lexically_relative(root);
+        if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") {
+            fail("Cannot determine import-relative path for " + src.string());
+            return;
+        }
+        const fs::path dst = outRoot / rel;
         fs::create_directories(dst.parent_path(), ec);
         if (!fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec)) {
             fail("Copy failed for " + rel.string() + ": " + ec.message());
@@ -354,7 +425,6 @@ void GameDataImporter::import(fs::path root) {
         std::lock_guard<std::mutex> g(mMsgLock);
         mMessage = "Imported " + std::to_string(todo.size()) + " files.";
     }
-    mState = State::Done;
 }
 
 }  // namespace g2c
