@@ -1,16 +1,22 @@
 name: iOS port core portability
 
 on:
+  # Feature branches build via PR or Run workflow, not a second push run.
+  # PRs between main and ios-port intentionally also build the source push.
   push:
-    branches: [main, ios-port, feat/combined-ios]
+    branches: [main, ios-port]
   pull_request:
-    branches: [main, ios-port, feat/combined-ios]
+    branches: [main, ios-port]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   arm64-interpreter-core:
     name: ARM64 interpreter-only guest core (Linux cross-build)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install ARM64 cross compiler
@@ -35,6 +41,7 @@ jobs:
     # Cross-compiles for arm64 devices, so an Intel host works. Apple Silicon
     # runners (macos-15) were often unavailable and the job got cancelled unstarted.
     runs-on: macos-15-intel
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Select Xcode toolchain
@@ -57,6 +64,7 @@ jobs:
   windows-x64-desktop:
     name: Windows x64 desktop regression
     runs-on: windows-2022
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Configure desktop build

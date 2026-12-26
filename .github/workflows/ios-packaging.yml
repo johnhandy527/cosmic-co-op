@@ -2,9 +2,12 @@ name: iOS IPA packaging
 
 on:
   workflow_dispatch:
+  # Unfiltered PRs cover every build input and large upstream release merges.
   pull_request:
     branches: [main]
+  # Feature branches build via PR or Run workflow, not a second push run.
   push:
+    branches: [main]
     paths:
       - '.github/workflows/ios-packaging.yml'
       - '.github/workflows/apple-packaging.yml'
@@ -12,6 +15,11 @@ on:
       - 'cmake/**'
       - 'runtime/**'
       - 'src/**'
+      - 'third_party/**'
+      - 'data/**'
+      - 'tools/coop_relay/**'
+      - 'tools/dxc/**'
+      - 'tools/patch_sdl_*.py'
       - 'tools/build_metal.py'
       - 'tools/install_spirv_cross.sh'
       - 'tools/package_ios.sh'

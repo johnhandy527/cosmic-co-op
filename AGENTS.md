@@ -51,6 +51,56 @@ This is the standalone relay's full Python self-test, **not** a full-game test.
 See [the relay README](tools/coop_relay/README.md) for the Windows executable
 path and deployment details.
 
+## Asset-free regressions from the iOS/crossplay port
+
+Run these from the repository root; neither command needs a game dump:
+
+```sh
+python3 tools/test_build_configuration.py -v
+bash tools/import_regression_test.sh
+```
+
+The Python suite requires Python 3 and CMake. It checks target-architecture
+selection, shell-free shader command construction, and CI event/timeout policy.
+The import suite compiles its generated-fixture harness with a C++20 compiler
+and requires Python 3 and Zstandard development files (`libzstd-dev` on
+Debian/Ubuntu). To enable its optional address/undefined-behavior sanitizers:
+
+```sh
+CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" bash tools/import_regression_test.sh
+```
+
+### Desktop ENet/room-relay CTest
+
+The root project has an opt-in, disc-free `coop-network` CTest on desktop.
+It needs the full desktop build dependencies (not just the standalone relay's
+toolchain), network access for CMake's fetched dependencies, and free loopback
+ports. It is not enabled in iOS or guest-CPU-only builds:
+
+```sh
+cmake -S . -B build/desktop -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DG2C_LIFT_GAME_CODE=OFF \
+  -DG2C_NETWORK_TESTS=ON
+cmake --build build/desktop --config Release --parallel 3
+ctest --test-dir build/desktop -C Release -R '^coop-network$' --output-on-failure
+```
+
+For Windows add `-A x64` when configuring with Visual Studio. For macOS add
+`-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` and install the shader translator as
+described in [Apple builds and crossplay](docs/APPLE_BUILDS.md). That guide
+also covers the unsigned iOS app probe and the separate device/crossplay checks.
+A passing loopback CTest does not verify iOS gameplay or mixed-device crossplay.
+
+The packaging workflows build every PR to `main` (including docs-only PRs),
+and path-matching pushes to `main`. Core portability builds PRs and pushes for
+`main` and `ios-port`. An `ios-port` PR into `main` intentionally gets both core runs.
+The reverse (`main` into `ios-port`) also gets both core runs.
+Other branches no longer build by themselves: open a (draft) PR, or select
+**Actions > workflow > Run workflow > Use workflow from > your branch**.
+All three workflows retain manual dispatch and support fork PRs.
+Only main's packaging push filters have GitHub's 300-file diff limit.
+Use **Run workflow** if a large main push misses packaging; PRs are unfiltered.
+
 ## Full application: Windows build
 
 Requires Visual Studio 2022 Build Tools with C++ support, CMake 3.24+, Python 3,
@@ -97,13 +147,15 @@ bin/Galaxy2Coop.exe --smoke bin/game_data/sys/main.dol
 
 ## Reporting verification
 
-- Read `CMakeLists.txt`, `docs/DEVELOPMENT.md`, and
-  `tools/coop_relay/README.md` before changing build/test instructions.
+- Read `CMakeLists.txt`, `docs/DEVELOPMENT.md`,
+  `docs/APPLE_BUILDS.md`, and `tools/coop_relay/README.md` before changing
+  build/test instructions.
 - Report the exact commands, exit codes, and relevant output in the PR.
   Mark every omitted check **not run** with its reason; never equate relay
   success with a game build, game boot, or graphical/online gameplay test.
-- No repository-wide lint/type-check command or CTest suite is configured in
-  the checked base. Do not report those checks as passing.
+- No repository-wide lint/type-check command is configured. The desktop
+  `coop-network` CTest exists only with `-DG2C_NETWORK_TESTS=ON`; report it
+  separately from the relay, import, and build-configuration tests.
 - This documentation change did not run graphical gameplay, two-game loopback,
   save-profile, or update/restart checks: they require an application build
   and/or player data and are outside the standalone relay verification.
