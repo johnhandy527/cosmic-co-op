@@ -64,6 +64,9 @@ set(G2C_IOS OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(G2C_IOS ON)
 endif()
+if(APPLE AND NOT G2C_IOS)
+    option(G2C_MACOS_BUNDLE "Build the desktop game as an unsigned macOS .app bundle" OFF)
+endif()
 option(G2C_LIFT_GAME_CODE "Lift the local game executable when present" ON)
 
 
@@ -311,6 +314,15 @@ endif()
 set(G2C_VERSION "0.9.0" CACHE STRING "Release version; the GitHub tag is v<this>")
 if(G2C_IOS)
     set_target_properties(Galaxy2Coop PROPERTIES MACOSX_BUNDLE_SHORT_VERSION_STRING "${G2C_VERSION}")
+elseif(APPLE AND G2C_MACOS_BUNDLE)
+    set(G2C_MACOS_BUNDLE_ID "org.cosmiccoop.galaxy2coop" CACHE STRING "macOS app bundle identifier")
+    set_target_properties(Galaxy2Coop PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos/Info.plist.in"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "${G2C_MACOS_BUNDLE_ID}"
+        MACOSX_BUNDLE_BUNDLE_NAME "Cosmic Co-op"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${G2C_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${G2C_VERSION}")
 endif()
 set(G2C_UPDATE_REPO "" CACHE STRING "GitHub owner/repo for auto-update (empty: updates off)")
 if(G2C_UPDATE_REPO AND NOT G2C_IOS)

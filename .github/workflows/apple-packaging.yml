@@ -24,12 +24,64 @@ on:
       - 'tools/test_build_configuration.py'
       - 'tools/import_regression_test.*'
       - 'tools/package_ios.sh'
+      - 'tools/package_macos.sh'
       - 'tools/coop_net_test.cpp'
 
 permissions:
   contents: read
 
 jobs:
+  macos-package:
+    name: macOS unsigned package (Xcode, Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check Intel macOS and Xcode
+        run: |
+          sw_vers
+          if [[ "$(uname -m)" != "x86_64" || "$(sw_vers -productVersion)" != "15.8.3" ]]; then
+            echo "::error::This probe requires Intel macOS 15.8.3; check the hosted runner image."
+            exit 1
+          fi
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          if [[ "${xcode_version%%$'\n'*}" != "Xcode 26.3" ]]; then
+            echo "::error::This probe requires Xcode 26.3."
+            exit 1
+          fi
+      - name: Install shader translator
+        run: |
+          bash tools/install_spirv_cross.sh "$RUNNER_TEMP/spirv-cross-build" "$RUNNER_TEMP/spirv-cross"
+          echo "$RUNNER_TEMP/spirv-cross/bin" >> "$GITHUB_PATH"
+      - name: Configure Xcode bundle build
+        run: |
+          cmake -S . -B build/macos -G Xcode \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DG2C_LIFT_GAME_CODE=OFF \
+            -DG2C_MACOS_BUNDLE=ON \
+            -DG2C_VERSION=0.9.7 \
+            -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 \
+            -DG2C_BIN_DIR="$PWD/build/macos/app"
+      - name: Build app bundle and Metal libraries
+        run: cmake --build build/macos --config Release --target Galaxy2Coop --parallel 3
+      - name: Validate and package Mac app
+        run: |
+          mkdir -p dist
+          app="$(find build/macos/app -type d -name Galaxy2Coop.app -print)"
+          bash tools/package_macos.sh "$app" dist/Galaxy2Coop-macOS-unsigned.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Galaxy2Coop-macOS-unsigned
+          path: dist/Galaxy2Coop-macOS-unsigned.zip
+          if-no-files-found: error
+
   desktop-smoke:
     name: Co-op smoke (${{ matrix.os }})
     strategy:
