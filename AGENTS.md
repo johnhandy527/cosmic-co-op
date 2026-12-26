@@ -9,12 +9,10 @@
   generated/lifted game code, saves, or build output. Use only the player's own
   legally dumped USA SMG2 (`SB4E01`) for game-dependent checks.
 - GitHub Actions must be pinned to a full 40-character commit SHA; tags such
-  as `actions/checkout@v4` are rejected. **Pinning alone is not sufficient:**
-  the latest observed policy rejection (run `51869593114`) requires action
-  repositories owned by `johnhandy527`, and rejects even SHA-pinned
-  `actions/checkout`. CI is blocked pending the owner's policy decision.
-  Do not change repository settings or bypass this restriction (for example,
-  by copying/forking actions or replacing checkout with plain git) without
+  as `actions/checkout@v4` are rejected. Actions created by GitHub are allowed
+  as of 2026-12-26; others may be refused. A refused action ends the run in
+  `startup_failure` with no jobs; the reason is on the run's web page.
+  Do not change repository settings or work around this policy without
   explicit owner approval.
 
 ## Standalone relay: build and test without game files
