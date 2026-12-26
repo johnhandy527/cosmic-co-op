@@ -29,7 +29,8 @@ may also require reconversion; use Zstandard or no compression.
 
 The build has no pre-lifted game functions. This does not disable the importer:
 after import, it loads your DOL at runtime and uses the PPC JIT/interpreter.
-Optional dxcompiler.dll is not bundled; Vulkan can use the built-in shaders.
+Optional dxcompiler.dll is not bundled, so the default Graphics API "Auto"
+selects Direct3D 12 in this download.
 Optional character packs and some decorative art are not included.
 
 The default room server is cosmiccoop.duckdns.org:27016, the same as the iOS
