@@ -1,6 +1,7 @@
 """Asset-free regression tests for the Apple build configuration and shader runner."""
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,40 @@ spec.loader.exec_module(metal)
 
 
 class BuildConfigurationTest(unittest.TestCase):
+    def test_workflow_event_ownership(self):
+        # Regression checks for the workflows' deliberately block-style event
+        # declarations; actionlint separately validates the complete YAML.
+        for name in ("apple-packaging.yml", "ios-packaging.yml", "ios-port-core.yml"):
+            with self.subTest(workflow=name):
+                source = (ROOT / ".github/workflows" / name).read_text()
+                trigger = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+                blocks = re.split(r"(?m)^  ([a-z_]+):[^\n]*\n", trigger)
+                events = dict(zip(blocks[1::2], blocks[2::2]))
+                self.assertCountEqual(events, ["push", "pull_request", "workflow_dispatch"])
+                expected = "[main, ios-port]" if name == "ios-port-core.yml" else "[main]"
+                for event in ("push", "pull_request"):
+                    self.assertIn("    branches: " + expected + "\n", events[event])
+                    self.assertNotIn("branches-ignore:", events[event])
+                if name != "ios-port-core.yml":
+                    # Equal path lists mean PRs use the cumulative diff, while
+                    # merges still rebuild the same code paths on main.
+                    paths = lambda event: re.findall(r"^      - (.+)$", events[event], re.MULTILINE)
+                    self.assertTrue(paths("push"))
+                    self.assertEqual(paths("push"), paths("pull_request"))
+                self.assertNotIn("\nconcurrency:", source)
+
+    def test_core_jobs_have_read_only_permissions_and_timeouts(self):
+        source = (ROOT / ".github/workflows/ios-port-core.yml").read_text()
+        self.assertIn("\npermissions:\n  contents: read\n", source)
+        jobs = re.split(r"(?m)^  [a-z][a-z0-9-]*:\n", source.split("\njobs:\n", 1)[1])[1:]
+        self.assertEqual(len(jobs), 3)
+        for job in jobs:
+            with self.subTest(job=job.splitlines()[0]):
+                timeout = re.search(r"(?m)^    timeout-minutes: (\d+)$", job)
+                self.assertIsNotNone(timeout)
+                self.assertGreater(int(timeout[1]), 0)
+                self.assertLessEqual(int(timeout[1]), 60)
+
     def test_jit_target_architectures(self):
         # Execute the actual selection block, without configuring an Apple SDK or
         # downloading any dependencies. Include the explicit-ON rejection guard.
