@@ -32,7 +32,9 @@ jobs:
 
   ios-sdk-interpreter-core:
     name: iOS SDK arm64 interpreter-only guest core
-    runs-on: macos-15
+    # Cross-compiles for arm64 devices, so an Intel host works. Apple Silicon
+    # runners (macos-15) were often unavailable and the job got cancelled unstarted.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Select Xcode toolchain
