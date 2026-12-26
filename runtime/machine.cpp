@@ -210,10 +210,17 @@ Machine::Machine() : mMem(std::make_unique<WiiMemory>()) {
         const char* every = std::getenv("G2C_DUMP_EVERY");
         const u64 n = every ? std::max<u64>(1, std::strtoull(every, nullptr, 10)) : 30;
         const std::string out = dir;
+#ifdef _WIN32
         const bool video = out.size() > 4 && out.compare(out.size() - 4, 4, ".mkv") == 0;
-        mRenderer->onFrame = [this, out, n, video] {
+#endif
+        mRenderer->onFrame = [this, out, n
+#ifdef _WIN32
+                              , video
+#endif
+        ] {
             GxBackend& r = *mRenderer;
             std::lock_guard<std::mutex> g(r.frameLock);
+#ifdef _WIN32
             if (video) {
                 static FILE* pipe = nullptr;
                 static u32 pw = 0, ph = 0;
@@ -238,6 +245,7 @@ Machine::Machine() : mMem(std::make_unique<WiiMemory>()) {
                 lastVi = std::max(lastVi, vi);
                 return;
             }
+#endif
             if (r.frameCount % n == 0) {
                 char name[64];
                 std::snprintf(name, sizeof(name), "/frame_%05llu.png", static_cast<unsigned long long>(r.frameCount));
@@ -618,7 +626,7 @@ void Machine::installHle() {
                 unsigned long long vi = 0;
                 float w = 0, h = 0;
                 const char* e = std::getenv("G2C_ASPECT_AT");
-                return e && std::sscanf(e, "%llu:%f:%f", &vi, &w, &h) == 3 && h > 0 ? std::make_pair(static_cast<u64>(vi), w / h) : std::make_pair(~0ull, 0.0f);
+                return e && std::sscanf(e, "%llu:%f:%f", &vi, &w, &h) == 3 && h > 0 ? std::make_pair(static_cast<u64>(vi), w / h) : std::make_pair(~u64{0}, 0.0f);
             }();
             if (mMmio.viFrames() >= later.first) screenAspect = later.second;
             const float a = std::clamp(screenAspect.load(), 4.0f / 3.0f, 4.0f);

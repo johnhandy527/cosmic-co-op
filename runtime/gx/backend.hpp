@@ -6,6 +6,7 @@
 #include "fifo.hpp"
 #include "texture.hpp"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <unordered_map>

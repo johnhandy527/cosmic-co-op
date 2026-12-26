@@ -1,0 +1,73 @@
+name: iOS IPA packaging
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    paths:
+      - '.github/workflows/ios-packaging.yml'
+      - '.github/workflows/apple-packaging.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'runtime/**'
+      - 'src/**'
+      - 'tools/build_metal.py'
+      - 'tools/package_ios.sh'
+      - 'tools/coop_net_test.cpp'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-ipa:
+    name: iOS unsigned IPA (Xcode)
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check macOS and Xcode
+        run: |
+          sw_vers
+          if [[ "$(uname -m)" != "x86_64" || "$(sw_vers -productVersion)" != "15.8.3" ]]; then
+            echo "::error::This probe requires Intel macOS 15.8.3; check the hosted runner image."
+            exit 1
+          fi
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          if [[ "${xcode_version%%$'\n'*}" != "Xcode 26.3" ]]; then
+            echo "::error::This probe requires Xcode 26.3."
+            exit 1
+          fi
+      - name: Install shader translator and check Apple SDK
+        run: |
+          brew install spirv-cross
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --find metal
+      - name: Configure device build
+        run: |
+          cmake -S . -B build/ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DG2C_LIFT_GAME_CODE=OFF \
+            -DG2C_VERSION=0.9.7 \
+            -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 \
+            -DG2C_BIN_DIR="$PWD/build/ios/app"
+      - name: Build actual game target, including Metal libraries
+        run: cmake --build build/ios --config Release --target Galaxy2Coop --parallel 3
+      - name: Validate and package IPA
+        run: |
+          mkdir -p dist
+          app="$(find build/ios/app -type d -name Galaxy2Coop.app -print)"
+          bash tools/package_ios.sh "$app" dist/Galaxy2Coop-iOS-unsigned.ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Galaxy2Coop-iOS-unsigned
+          path: dist/Galaxy2Coop-iOS-unsigned.ipa
+          if-no-files-found: error

@@ -6,7 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "host_float.hpp"
+#if G2C_HOST_X64
 #include <emmintrin.h>
+#endif
 
 namespace g2c {
 
@@ -215,6 +218,7 @@ void GxFifo::decodeVertices(const u8* p, u32 count, u32 vat, GxVertex* out) cons
     }
     proto.hasNormal = pl.hasNormal;
     proto.hasColor[0] = pl.hasColor[0], proto.hasColor[1] = pl.hasColor[1];
+#if G2C_HOST_X64
     {
         // Explicit stores: written as a plain loop, the compiler copies vertex 0 forward over the
         // whole draw with an overlapping rep movs, which runs several times slower.
@@ -239,6 +243,10 @@ void GxFifo::decodeVertices(const u8* p, u32 count, u32 vat, GxVertex* out) cons
             std::memcpy(d + 104, &t1, 4);
         }
     }
+
+#else
+    std::fill_n(out, count, proto);
+#endif
 
     // One attribute at a time, so each loop is specialized for its format.
     for (u32 k = 0; k < pl.numCols; k++) {

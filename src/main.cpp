@@ -40,13 +40,16 @@
 #include "galaxy_names.hpp"
 
 #include <SDL3/SDL.h>
+#ifdef SDL_PLATFORM_IOS
+#include <SDL3/SDL_main.h>
+#endif
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlgpu3.h>
 
 #include <algorithm>
 #include <cmath>
-#include <xmmintrin.h>
+#include "host_float.hpp"
 namespace g2c { extern u64 gJitFallbackHist[65536]; extern u64 gXfVerts, gXfLightEvals, gXfDraws; }
 #include <atomic>
 #include <chrono>
@@ -56,6 +59,7 @@ namespace g2c { extern u64 gJitFallbackHist[65536]; extern u64 gXfVerts, gXfLigh
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -100,9 +104,19 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
 #endif
 
-fs::path exeDir() {
+fs::path resourceDir() {
     const char* base = SDL_GetBasePath();
     return base ? fs::path(base) : fs::current_path();
+}
+
+fs::path userDir() {
+#ifdef SDL_PLATFORM_IOS
+    const char* documents = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
+    if (!documents) throw std::runtime_error("Could not locate the app's Documents folder");
+    return fs::path(documents);
+#else
+    return resourceDir();
+#endif
 }
 
 struct BootState {
@@ -137,7 +151,7 @@ void bootGame(BootState& st, const fs::path& gameData) {
 FILE* gameLogFile() {
     static FILE* const file = [] {
         const char* e = std::getenv("G2C_LOG_FILE");
-        FILE* f = e ? std::fopen(e, "w") : std::fopen((exeDir() / "log.txt").string().c_str(), "w");
+        FILE* f = e ? std::fopen(e, "w") : std::fopen((userDir() / "log.txt").string().c_str(), "w");
         if (f && !e) {
             const std::time_t now = std::time(nullptr);
             char when[32] = "";
@@ -225,7 +239,7 @@ struct GuestRun {
         lines.clear();
         milestones.clear();
         std::string err;
-        if (!machine->boot(gameData, exeDir() / "data" / "sb4e01_symbols.txt", err)) {
+        if (!machine->boot(gameData, resourceDir() / "data" / "sb4e01_symbols.txt", err)) {
             status = "Boot failed: " + err;
             return;
         }
@@ -265,8 +279,7 @@ struct GuestRun {
                 }
                 // FPSCR NI (set by OSInit): the Wii rounds would-be tiny (denormal) float results to 0.
                 // Without it, e.g. a rock boulder's near-zero spin made its rotation NaN (invisible).
-                const unsigned csr = _mm_getcsr() & ~0x8040u;
-                _mm_setcsr(machine->cpu().fpscr & 4 ? csr | 0x8040u : csr);
+                g2c::setHostFlushToZero((machine->cpu().fpscr & 4) != 0);
                 st = machine->run(5000000);
                 insns = machine->cpu().insns;
                 frames = machine->mmio().viFrames();
@@ -754,13 +767,13 @@ int runHeadlessBoot(const char* dataDir, double millions) {
     // launcher does, so a costume archive (mods/ObjectData/Wario.arc) can be checked headless
     // (every mod in it on, in name order, but those in G2C_MODS_OFF=<name>|<name>)
     if (const char* mods = std::getenv("G2C_MODS"); mods && std::string(mods) == "1") {
-        if (std::error_code ec; fs::is_directory(exeDir() / "mods", ec)) {
-            m.patchRoots.push_back(exeDir() / "mods");
+        if (std::error_code ec; fs::is_directory(userDir() / "mods", ec)) {
+            m.patchRoots.push_back(userDir() / "mods");
             const char* off = std::getenv("G2C_MODS_OFF");
-            for (const fs::path& r : g2c::modRoots(g2c::listMods(exeDir() / "mods", fs::path(dataDir) / "files", "", off ? off : ""))) m.patchRoots.push_back(r);
+            for (const fs::path& r : g2c::modRoots(g2c::listMods(userDir() / "mods", fs::path(dataDir) / "files", "", off ? off : ""))) m.patchRoots.push_back(r);
         }
     }
-    if (!m.boot(dataDir, exeDir() / "data" / "sb4e01_symbols.txt", err)) {
+    if (!m.boot(dataDir, resourceDir() / "data" / "sb4e01_symbols.txt", err)) {
         g2c::logCritical("booting the game", err);
         return 2;
     }
@@ -1080,21 +1093,28 @@ static int runMain(int argc, char** argv) {
     // misbehaves on their machine: the machine, the CPU code check (the game's translated code
     // against its reference, on this CPU) and whether each graphics mode starts here. No game data needed.
     if (argc == 2 && std::string(argv[1]) == "--diagnose") {
-        const fs::path out = exeDir() / "diagnose.txt";
+        const fs::path out = userDir() / "diagnose.txt";
         if (!std::freopen(out.string().c_str(), "w", stdout)) return 1;
         std::printf("Cosmic Co-op %s diagnosis\n%s\n", g2c::buildLabel(), g2c::systemInfo().c_str());
         int problems = 0;
         std::printf("CPU code check:\n");
         std::fflush(stdout);
         const int jit = g2c::runJitSelfTest(20000);
-        std::printf("CPU code check: %s\n\n", jit ? "PROBLEM (the lines above say where)" : "OK");
-        problems += jit ? 1 : 0;
+        std::printf("CPU code check: %s\n\n", jit == 77 ? "skipped (interpreter build)" : jit ? "PROBLEM (the lines above say where)" : "OK");
+        problems += jit != 0 && jit != 77;
         if (!SDL_Init(SDL_INIT_VIDEO)) {
             std::printf("Graphics: PROBLEM, the video system didn't start (%s)\n", SDL_GetError());
             problems++;
         } else {
             int started = 0;
-            for (const char* want : {"vulkan", "direct3d12"}) {
+#if defined(__APPLE__)
+            const auto drivers = {"metal"};
+#elif defined(_WIN32)
+            const auto drivers = {"vulkan", "direct3d12"};
+#else
+            const auto drivers = {"vulkan"};
+#endif
+            for (const char* want : drivers) {
                 g2c::GpuRenderer::setPreferredDriver(want);
                 std::string got, err;
                 SDL_GPUDevice* dev = g2c::GpuRenderer::openDevice(got, err);
@@ -1135,7 +1155,7 @@ static int runMain(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "--dump-item-icons") {
         for (const auto& [name, tint] : g2c::kItemIconModels) {
             std::string log;
-            const g2c::ItemIcon icon = g2c::renderItemIcon(exeDir() / "game_data" / "files", name, 128, tint, &log);
+            const g2c::ItemIcon icon = g2c::renderItemIcon(userDir() / "game_data" / "files", name, 128, tint, &log);
             std::printf("%s\n", log.c_str());
             if (!icon.rgba.empty()) g2c::writePng((fs::path(argv[2]) / (std::string(name) + std::to_string(tint) + ".png")).string(), icon.w, icon.h, icon.rgba);
         }
@@ -1144,9 +1164,9 @@ static int runMain(int argc, char** argv) {
     // Save profiles from the command line (scripts, tests): --new-profile <name> [--skip-prologue]
     // [--id <id>], --import-gamedata <GameData.bin>, --list-profiles. G2C_SAVES_DIR picks the saves folder.
     if (argc >= 2 && (std::string(argv[1]) == "--new-profile" || std::string(argv[1]) == "--import-gamedata" || std::string(argv[1]) == "--list-profiles")) {
-        const fs::path saves = g2c::savesFolder(exeDir());
+        const fs::path saves = g2c::savesFolder(userDir());
         g2c::SaveProfiles profiles(saves);
-        g2c::SaveProfiles::loadGreenStars(exeDir() / "game_data" / "files");
+        g2c::SaveProfiles::loadGreenStars(userDir() / "game_data" / "files");
         std::vector<std::string> log;
         profiles.migrateOnce(oldGameData(saves, 1), log);
         for (const std::string& l : log) std::printf("%s\n", l.c_str());
@@ -1188,7 +1208,7 @@ static int runMain(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--update-selftest") return g2c::updateSelftest(argv[2]);  // check + install into a folder, no relaunch
     if (argc == 3 && std::string(argv[1]) == "--import") {
         // Headless first-boot import (same path as the launcher's folder picker).
-        g2c::GameDataImporter importer(exeDir() / "game_data");
+        g2c::GameDataImporter importer(userDir() / "game_data");
         importer.start(argv[2]);
         while (importer.busy()) {
             SDL_Delay(20);
@@ -1198,6 +1218,9 @@ static int runMain(int argc, char** argv) {
     }
     // A paired Wii Remote is read by wii_remote.cpp: SDL's own driver would set its reporting mode too
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "0");
+#ifdef SDL_PLATFORM_IOS
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         return startupError("starting SDL", SDL_GetError(), 1);
     }
@@ -1217,7 +1240,7 @@ static int runMain(int argc, char** argv) {
         SDL_ShowWindow(window);
     }
 
-    g2c::GameDataImporter importer(exeDir() / "game_data");
+    g2c::GameDataImporter importer(userDir() / "game_data");
     FolderPick pick;
     // G2C_FIRSTRUN_PICK=<file or folder> (testing): as if it were dropped on the first-run screen.
     if (const char* e = std::getenv("G2C_FIRSTRUN_PICK")) pick.path = std::string(e);
@@ -1291,14 +1314,14 @@ static int runMain(int argc, char** argv) {
         std::printf("%s\n", line.c_str());
         std::fflush(stdout);
     });
-    g2c::updateCleanup(exeDir());  // what the last update left behind
+    g2c::updateCleanup(userDir());  // what the last update left behind
     if (settings.checkUpdates) g2c::updateCheck();
     // the repository's room-server list, unless the player set their own server
     if (settings.relayServer == g2c::kDefaultRelayServer) g2c::roomServersInit(settingsPath.parent_path() / "room_servers.txt");
     if (!g2c::devTools()) settings.debugPanel = false;  // an old settings.ini can not leave a player in the panel
     // Save profiles (save_profiles.hpp). The game's own file select with its three files instead
     // ("classic"): the setting, --classic, or a test's own NAND folder (G2C_NAND).
-    const fs::path savesDir = g2c::savesFolder(exeDir());
+    const fs::path savesDir = g2c::savesFolder(userDir());
     g2c::SaveProfiles profiles(savesDir);
     bool classic = settings.classicFileSelect || std::getenv("G2C_NAND") != nullptr;
     std::string cliProfile;  // --profile <id>: boot on it and play straight away
@@ -1411,6 +1434,9 @@ static int runMain(int argc, char** argv) {
         ImGui_ImplSDLGPU3_Init(&ii);
     }
     auto applyWindowMode = [&](g2c::WindowMode m) {
+#ifdef SDL_PLATFORM_IOS
+        (void)m;
+#else
         if (m == g2c::WindowMode::Windowed) {
             SDL_SetWindowFullscreen(window, false);
             SDL_SetWindowBordered(window, true);
@@ -1420,6 +1446,7 @@ static int runMain(int argc, char** argv) {
             SDL_SetWindowFullscreenMode(window, dm);
             SDL_SetWindowFullscreen(window, true);
         }
+#endif
     };
     applyWindowMode(settings.windowMode);
     g2c::StartupSequenceManager startup;
@@ -1534,9 +1561,9 @@ static int runMain(int argc, char** argv) {
         // example mods/ObjectData/Wario.arc for the Wario character), then each mod that is on
         // (mods/<Name>/, Settings > Mods, in its order); served over everything else.
         std::vector<fs::path> mods;
-        if (std::error_code ec; fs::is_directory(exeDir() / "mods", ec)) {
-            mods.push_back(exeDir() / "mods");
-            for (const fs::path& r : g2c::modRoots(g2c::listMods(exeDir() / "mods", dir / "files", settings.modsOrder, settings.modsOff))) mods.push_back(r);
+        if (std::error_code ec; fs::is_directory(userDir() / "mods", ec)) {
+            mods.push_back(userDir() / "mods");
+            for (const fs::path& r : g2c::modRoots(g2c::listMods(userDir() / "mods", dir / "files", settings.modsOrder, settings.modsOff))) mods.push_back(r);
         }
         // ... the mods costumes, one copy per player slot, for other players' power-up colours
         if (!mods.empty() && !g2c::ensureCoopCostumes(mods, yoshiRoot, yoshiErr))
@@ -1548,7 +1575,7 @@ static int runMain(int argc, char** argv) {
         const fs::path menuRoot = g2c::LogoResourceManager::menuPatchRoot();
         if (g2c::LogoResourceManager::ensurePromptHidden(dir, menuRoot, promptErr, mods)) roots.push_back(menuRoot);
         else std::printf("[title] Press A prompt left showing: %s\n", promptErr.c_str());
-        menu.setModsFolder(exeDir() / "mods");
+        menu.setModsFolder(userDir() / "mods");
         // The frame rate setting is a cap in Hz: at most ceil(cap / 60) pictures per guest frame (the renderer also holds the rate to the cap).
         // "Monitor": pictures per guest frame from the display's refresh rate, up to 240 Hz (a picture for each window frame: 3 at 144 or 165 Hz,
         // 2 at 75 or 120 Hz).
@@ -1745,7 +1772,7 @@ static int runMain(int argc, char** argv) {
             static const bool testUpdate = std::getenv("G2C_TEST_UPDATE") != nullptr;
             using US = g2c::UpdateStatus;
             const US::State st = testUpdate ? g2c::updateStatus().state : US::Off;
-            if (st == US::Available) g2c::updateInstall(exeDir());
+            if (st == US::Available) g2c::updateInstall(userDir());
             else if (st == US::Restart) restartAfterExit = true, running = false;
             else if (st == US::UpToDate || st == US::Failed || st == US::NotWritable) running = false;
         }
@@ -2977,7 +3004,7 @@ static int runMain(int argc, char** argv) {
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
                     ImGui::Begin("##joinscreen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
                                                               ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoFocusOnAppearing);
-                    g2c::drawJoinScreen(ImGui::GetWindowDrawList(), *canvas, guest.machine.get(), firstRun.titleFont(), firstRun.bodyFont(), exeDir() / "data", joinLogo, ImVec2(0, 0), d1, js);
+                    g2c::drawJoinScreen(ImGui::GetWindowDrawList(), *canvas, guest.machine.get(), firstRun.titleFont(), firstRun.bodyFont(), resourceDir() / "data", joinLogo, ImVec2(0, 0), d1, js);
                     ImGui::End();
                     ImGui::PopStyleVar(2);
                 }
@@ -3047,7 +3074,7 @@ static int runMain(int argc, char** argv) {
                         ImGui::TextUnformatted("Update available");
                         ImGui::SameLine();
                         ImGui::TextColored(accent, "v%s", us.version.c_str());
-                        if (g2c::menuPanelButton("Update", cw)) g2c::updateInstall(exeDir());
+                        if (g2c::menuPanelButton("Update", cw)) g2c::updateInstall(userDir());
                     } else if (us.state == US::Downloading || us.state == US::Installing) {
                         ImGui::TextUnformatted("Updating to ");
                         ImGui::SameLine(0, 0);
@@ -3085,6 +3112,14 @@ static int runMain(int argc, char** argv) {
                 fs.pickerOpen = pick.pending;
             }
             const g2c::FirstRunAction a = firstRun.frame(mi, fs);
+#ifdef SDL_PLATFORM_IOS
+            if (a == g2c::FirstRunAction::PickImage) {
+                const fs::path rvz = userDir() / "game.rvz";
+                if (std::error_code ec; fs::is_regular_file(rvz, ec)) importer.start(rvz);
+                else SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Add your game",
+                                              "In Files, copy game.rvz to On My iPhone or On My iPad > Cosmic Co-op.", window);
+            }
+#else
             if (a == g2c::FirstRunAction::PickFolder) {
                 {
                     std::lock_guard<std::mutex> g(pick.lock);
@@ -3100,6 +3135,7 @@ static int runMain(int argc, char** argv) {
                 static const SDL_DialogFileFilter kRvz[] = {{"Disc image (RVZ, ISO, WBFS)", "rvz;iso;wbfs"}};
                 SDL_ShowOpenFileDialog(onFolderChosen, &pick, window, kRvz, 1, nullptr, false);
             }
+#endif
         } else if (!gameView) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos);
@@ -3284,6 +3320,7 @@ static int runMain(int argc, char** argv) {
             const bool unchanged = gameView && appState == g2c::AppState::Game && !menuOpen && skipBlack <= 0.0f && !guest.machine->fileListActive.load() &&
                                    picture == lastPicture && pictureCount == lastPictureCount && curW == lastW && curH == lastH && !shotDue &&
                                    !ImGui::GetIO().WantCaptureMouse;
+#ifdef _WIN32
             // G2C_DUMP_WINDOW=<file>.mkv (testing, trailer footage): the whole window (the game with the
             // name tags, World Map heads and menus over it) into ffmpeg at 60 fps of game time, each new
             // picture written once per VI frame since the last; G2C_AUDIO_WAV starts with it.
@@ -3294,6 +3331,7 @@ static int runMain(int argc, char** argv) {
             const bool windowDue = dumpWindow && guest.machine && (appState == g2c::AppState::Game || appState == g2c::AppState::Intro || appState == g2c::AppState::TitleReveal || appState == g2c::AppState::MainMenu) &&
                                    pictureCount != lastPictureCount;
             std::vector<g2c::u32> windowShot;
+#endif
             if (!unchanged && canvas->begin(0.06f, 0.06f, 0.10f)) {
                 if (gameView && picture) canvas->image(picture, gameRect);
                 if (gameView && picture && appState == g2c::AppState::Game && guest.machine) {
@@ -3306,6 +3344,7 @@ static int runMain(int argc, char** argv) {
                 if (gameView && menuOpen && menu.usingLayouts() && !hideMenu) menu.render();
                 if (gameView) menu.renderBackButton();
                 if (gameView) menu.renderPauseButtons();
+#ifdef _WIN32
                 canvas->end(ImGui::GetDrawData(), shotDue ? &shot : windowDue ? &windowShot : nullptr);
                 if (windowDue && shotDue) windowShot = shot;
                 if (windowDue && !windowShot.empty()) {
@@ -3325,6 +3364,9 @@ static int runMain(int argc, char** argv) {
                         windowVi = std::max(windowVi, vi);
                     }
                 }
+#else
+                canvas->end(ImGui::GetDrawData(), shotDue ? &shot : nullptr);
+#endif
                 lastPicture = picture, lastPictureCount = pictureCount, lastW = curW, lastH = curH;
                 gFpsPresented++;
                 // In the log every ten seconds of play above 60 FPS asked for: the pictures really shown a

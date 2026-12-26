@@ -2,12 +2,15 @@
 #include "profile.hpp"
 #include "gpu_shaders.hpp"
 #include "gpu_shaders_spirv.hpp"
+#ifdef __APPLE__
+#include "gpu_shaders_metal.hpp"
+#endif
 #include "png.hpp"
 #include "../png_read.hpp"
 #include "critical.hpp"
 
 #include <SDL3/SDL_gpu.h>
-#include <xmmintrin.h>
+#include "host_float.hpp"
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_timer.h>
 
@@ -157,6 +160,8 @@ std::string wantedDriver() {
         dll = dll.substr(0, dll.find_last_of("\\/") + 1) + "dxcompiler.dll";
         want = GetFileAttributesA(dll.c_str()) != INVALID_FILE_ATTRIBUTES ? "vulkan" : "direct3d12";
     }
+#elif defined(__APPLE__)
+    want = "metal";
 #else
     want = "vulkan";
 #endif
@@ -172,7 +177,10 @@ SDL_GPUDevice* createDevice(const std::string& driver, std::string& err) {
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, std::getenv("G2C_GPU_DEBUG") != nullptr);
     // G2C_GPU_LOW_POWER=1 (tests): the integrated GPU on a laptop that also has a discrete one.
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, std::getenv("G2C_GPU_LOW_POWER") != nullptr);
-    SDL_SetBooleanProperty(props, driver == "vulkan" ? SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN : SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN, true);
+    const char* format = driver == "metal" ? SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN
+                         : driver == "vulkan" ? SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN
+                                              : SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN;
+    SDL_SetBooleanProperty(props, format, true);
     SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver.c_str());
     SDL_GPUDevice* dev = SDL_CreateGPUDeviceWithProperties(props);
     SDL_DestroyProperties(props);
@@ -200,13 +208,24 @@ void GpuRenderer::setSharedDevice(SDL_GPUDevice* dev, const std::string& driver)
 SDL_GPUShader* GpuRenderer::makeShader(SDL_GPUDevice* dev, bool spirv, SDL_GPUShaderStage stage, const std::string& hlsl, const std::uint32_t* spv,
                                        std::size_t spvBytes, u32 samplers, u32 uniforms, u32 storageBuffers, const char* what, std::string& err) {
     SDL_GPUShaderCreateInfo ci{};
+    ci.entrypoint = "main";
     std::vector<u8> code;
     if (spirv) {
         ci.code = reinterpret_cast<const u8*>(spv);
         ci.code_size = spvBytes;
         ci.format = SDL_GPU_SHADERFORMAT_SPIRV;
     } else {
-#ifdef _WIN32
+#if defined(__APPLE__)
+        const auto metal = gpu_metal::find(spv);
+        if (!metal.code) {
+            err = std::string("No Metal shader for ") + what;
+            return nullptr;
+        }
+        ci.entrypoint = "main0";
+        ci.code = metal.code;
+        ci.code_size = metal.size;
+        ci.format = SDL_GPU_SHADERFORMAT_METALLIB;
+#elif defined(_WIN32)
         if (!compileHlsl(hlsl.c_str(), stage == SDL_GPU_SHADERSTAGE_VERTEX ? "vs_5_1" : "ps_5_1", code, err)) return nullptr;
         ci.code = code.data();
         ci.code_size = code.size();
@@ -216,7 +235,6 @@ SDL_GPUShader* GpuRenderer::makeShader(SDL_GPUDevice* dev, bool spirv, SDL_GPUSh
         return nullptr;
 #endif
     }
-    ci.entrypoint = "main";
     ci.stage = stage;
     ci.num_samplers = samplers;
     ci.num_uniform_buffers = uniforms;
@@ -423,7 +441,9 @@ bool GpuRenderer::init(const std::string& driver, std::string& err) {
     // colour target; or an R32F copy that every pass writes (mirror mode). The depth buffer is not
     // SAMPLER then: that alone would change what each pass end does.
     const char* zm = std::getenv("G2C_GPU_ZMIRROR");
-    const bool canSample = mUnscalePipe && mSnapColorTex && mSnapDepthTex && mDepthPipe &&
+    // The EFB sample shaders declare texture2d<float>. Use the R32F mirror
+    // on Metal rather than binding a depth texture to that color texture slot.
+    const bool canSample = driver != "metal" && mUnscalePipe && mSnapColorTex && mSnapDepthTex && mDepthPipe &&
                            SDL_GPUTextureSupportsFormat(mDev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D,
                                                         SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     mZVerify = canSample && std::getenv("G2C_GPU_ZVERIFY") != nullptr;
@@ -576,7 +596,9 @@ void GpuRenderer::logStartupInfo() {
         factory->Release();
     }
 #endif
-    line = std::string("[gx] shaders: ") + (mSpirv ? "SPIR-V, built with the game" : "DXBC, compiled at start by d3dcompiler_47.dll") + "; per-material TEV shaders: ";
+    line = std::string("[gx] shaders: ") + (mSpirv ? "SPIR-V, built with the game"
+        : std::string(SDL_GetGPUDeviceDriver(mDev)) == "metal" ? "Metal libraries, built with the game"
+        : "DXBC, compiled at start by d3dcompiler_47.dll") + "; per-material TEV shaders: ";
     if (mSpec && mSpec->available()) line += mSpirv ? "on (dxcompiler.dll)" : "on (d3dcompiler_47.dll)";
     else line += "off, " + (mSpec && !mSpec->unavailableWhy().empty() ? mSpec->unavailableWhy() : std::string("no compiler")) + ": the one general shader draws everything";
     log(line);
@@ -1749,12 +1771,12 @@ void GpuRenderer::draw(const GxState& st, GxPrim prim, GxVertices verts) {
         // Denormal inputs (common in lighting/attenuation data) are ~100x slower on x86 and are
         // flushed by the GPU anyway: run the vertex math with FTZ/DAZ, without touching the
         // guest CPU's floating-point mode.
-        const unsigned csr = _mm_getcsr();
-        _mm_setcsr(csr | 0x8040);
+        const auto control = hostFloatControl();
+        setHostFlushToZero(true);
         for (std::size_t i = 0; i < verts.size(); i++) {
             mXform.transform(verts[i], mClip[i]);
         }
-        _mm_setcsr(csr);
+        setHostFloatControl(control);
     }
     prof::FineScope psAsm(prof::GxAssemble);
     d.first = static_cast<u32>(mVerts.size());
@@ -1964,10 +1986,10 @@ void GpuRenderer::drawLinesPoints(const GxState& st, GxPrim prim, GxVertices ver
     mClip.resize(verts.size());
     mXform.setup(st);
     {
-        const unsigned csr = _mm_getcsr();
-        _mm_setcsr(csr | 0x8040);
+        const auto control = hostFloatControl();
+        setHostFlushToZero(true);
         for (std::size_t i = 0; i < verts.size(); i++) mXform.transform(verts[i], mClip[i]);
-        _mm_setcsr(csr);
+        setHostFloatControl(control);
     }
     d.first = static_cast<u32>(mVerts.size());
     // One corner: the vertex's attributes at window position (x, y), its texture coordinates moved
