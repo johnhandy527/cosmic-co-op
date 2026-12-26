@@ -354,6 +354,14 @@ public:
         std::string galaxy;      // the stage (its file name: "TropicalResortGalaxy") and mission
         s32 scenario = 0;
     };
+    // The look the ghost was recorded in (ghost files from version 2): its character (characters.hpp),
+    // Toad's and Yoshi's colours, and for a mod's character (a Custom slot) that mod's folder name and
+    // model archive, to find it again whatever slot it is in now. A version 1 ghost has none: Mario.
+    struct TimeAttackGhostLook {
+        int character = 0;
+        u8 toadColour = 0, yoshiColour = 0;
+        std::string mod, model;
+    };
     TimeAttackView timeAttackView() {
         std::lock_guard<std::mutex> g(mTimeAttackLock);
         return mTimeAttackView;
@@ -540,7 +548,12 @@ private:
     // the co-op state would carry it (nullptr: none this frame), and timeAttackGhost for the pose of the
     // best run's ghost at this point of the attempt (false: none to show).
     void installTimeAttack();
+    // As the stage loads (puppets are made then): the look of the ghost timeAttackWhere will play for
+    // this stage and mission, read from its file's header (false: no ghost there, or one unreadable).
+    bool timeAttackGhostLook(const std::string& galaxy, s32 scenario, TimeAttackGhostLook& out);
     void timeAttackWhere(const std::string& galaxy, s32 scenario);
+    u32 timeAttackBestOf(const std::string& galaxy, s32 scenario, s32& star);
+    // (pose->characterId: the character shown, Luigi only once the game plays him)
     void timeAttackFrame(u32 actor, const PlayerState* pose);
     bool timeAttackGhost(PlayerState& out);
     void timeAttackPublish();

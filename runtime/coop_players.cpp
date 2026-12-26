@@ -16,9 +16,11 @@
 // their own here (they joined, or changed character, while the stage was under way) is shown by a
 // spare, and is asked (CoopPlayerInfo::standIns) to send Mario's skeleton as well as their own
 // models, so the spare moves as they do; from the next stage on they have their own puppet.
-// In solo play with Time Attack's ghost on (time_attack.cpp) one spare Mario is made too, the ghost:
-// this player's pose goes to Time Attack's recording instead of the network, and the spare is posed
-// from the best run's samples, see-through (clearIceModel), with no shadow, tag or sounds.
+// In solo play with Time Attack's ghost on (time_attack.cpp) one puppet is made too, the ghost: the
+// puppet a remote player of the character the best run was played as would get (partsOf), or Mario's
+// when that one's copies aren't here. This player's pose goes to Time Attack's recording instead of
+// the network, and the ghost is posed from the best run's samples, see-through (clearIceModel), with
+// no shadow, tag or sounds.
 
 #include "characters.hpp"
 #include "coop_net.hpp"
@@ -289,7 +291,8 @@ struct Puppet {
     bool spare = false;  // Mario's models, for whoever has no puppet of their own
     bool stale = false;  // its Yoshi isn't its player's colour any more (they changed it): never picked again
     bool selfBubble = false;  // only the water bubble, round this player when they are in a co-op bubble (never anyone's)
-    bool ghost = false;  // Time Attack's ghost (solo play): a spare Mario posed from the best run, never a player's
+    bool ghost = false;  // Time Attack's ghost (solo play): posed from the best run, never a player's
+    int character = 0, toadColour = 0;  // the ghost's: the character it shows (its look's), Toad's colour
     bool bound = false;  // showing `player` (by id, and their name: ids are reused)
     u8 player = 0;
     std::string name;
@@ -1074,7 +1077,7 @@ void Machine::installCoop() {
         addBubble(parts, r.info.bubbleCharacter);  // (the character they chose: Luigi green from the start)
         return parts;
     };
-    auto planPuppets = [this, st, partsOf, addRides, addBubble](const std::string& stage) {
+    auto planPuppets = [this, st, partsOf, addRides, addBubble](const std::string& stage, s32 scenario) {
         st->puppets.clear(), st->jobs.clear(), st->job = 0;
         st->stageRides.clear();
         if (stage == "TamakoroPlanetGalaxy" || stage == "TamakoroSliderGalaxy") st->stageRides.push_back("Tamakoro");
@@ -1084,23 +1087,80 @@ void Machine::installCoop() {
             for (std::size_t k = 0; k < p.parts.size() && k < kPuppetMaxParts; k++) st->jobs.push_back({st->puppets.size(), k});
             st->puppets.push_back(std::move(p));
         };
-        // solo play (made for Time Attack's ghost): that one spare Mario, his Yoshi too (no ride, no bubble).
-        // Only from the puppets' own copies: the ghost is made see-through, and a model sharing this
-        // player's own model data would make him see-through too. Without Mario's copy, no ghost.
+        // solo play (made for Time Attack's ghost): the puppet a remote player of the ghost's character gets
+        // (partsOf, as co-op makes theirs: their costume, Toad's colour, Yoshi's colour), the Yoshi he may
+        // ride and the stage's ride, no bubble. Only from the puppets' own copies: the ghost is made
+        // see-through, and a model sharing this player's own model data (or a stage's NPC's: Peach's,
+        // Rosalina's, Toad's) would make that see-through too. Without the character's copies, Mario's;
+        // without Mario's copy, no ghost.
         if (!coopNet->active()) {
-            Puppet p;
-            p.spare = p.ghost = true;
-            p.name = "Ghost";
-            for (const char* a : {"Mario", "MarioFace", "MarioHandL", "MarioHandR", "Yoshi", "YoshiHandL", "YoshiHandR"}) {
-                PuppetPart part{a};
-                const std::string arc = part.archive;
-                part.file = arc == "Yoshi" ? coopYoshiArchive(0) : arc.rfind("YoshiHand", 0) == 0 ? coopYoshiHandArchive(arc == "YoshiHandR", 0) : coopBodyArchive(arc);
-                if (discHasFile("ObjectData/" + part.file + ".arc")) p.parts.push_back(std::move(part));
+            Machine::TimeAttackGhostLook look;
+            const bool haveLook = scenario > 0 && timeAttackGhostLook(stage, scenario, look);
+            int want = haveLook ? look.character : static_cast<int>(Character::Mario);
+            // a mod's character: its mod's slot now (the slots follow the mods that are on), or none
+            if (haveLook && !look.model.empty()) {
+                want = -1;
+                for (int c = kFirstCustomCharacter; c < static_cast<int>(Character::Count); c++) {
+                    const char* model = characterInfo(c).costume;
+                    if (!model || look.model != model) continue;
+                    if (want < 0 || customCharacterFolder(c).filename().string() == look.mod) want = c;
+                }
+                if (want < 0) log("[time attack] the ghost's character (mod " + look.mod + ", model " + look.model + ") isn't on: the ghost is Mario");
+            } else if (isCustomCharacter(want)) {
+                want = -1;  // (a Custom slot with no mod named: not the one recorded)
             }
-            if (p.parts.empty() || p.parts[0].archive != "Mario") {
+            auto ghostOf = [&](int character) {
+                Puppet p;
+                p.spare = p.ghost = true;
+                p.name = "Ghost";
+                p.character = character, p.toadColour = std::clamp<int>(look.toadColour, 0, 4);
+                CoopRemote r;
+                r.info.id = static_cast<u8>(kCoopMaxPlayers - 1), r.info.name = p.name, r.info.characterId = static_cast<u8>(character);
+                r.info.toadColour = static_cast<u8>(p.toadColour);
+                r.info.yoshiColour = look.yoshiColour < std::size(kYoshiColours) ? look.yoshiColour : 0;
+                r.info.bubbleCharacter = static_cast<u8>(character);
+                std::vector<PuppetPart> parts = partsOf(r);
+                std::erase_if(parts, [](const PuppetPart& q) { return q.archive == kCoopBubbleArchive; });
+                // its main model (what partsOf puts first, before the rides) from a copy of its own, or none
+                const bool ride = !parts.empty() && std::find(st->stageRides.begin(), st->stageRides.end(), parts[0].archive) != st->stageRides.end();
+                if (parts.empty() || ride || parts[0].file.empty() || !discHasFile("ObjectData/" + parts[0].file + ".arc")) return p;
+                std::erase_if(parts, [this](const PuppetPart& q) { return q.file.empty() || !discHasFile("ObjectData/" + q.file + ".arc"); });
+                // the Yoshi a Mario (or a costume) rides; a Yoshi player's Mario, seen when Yoshi is put away
+                // (in a suit: placeGhost shows Mario's models only while no Yoshi is posed)
+                const bool yoshiPlayer = character == static_cast<int>(Character::Yoshi);
+                std::vector<PuppetPart> extra;
+                // a mods costume's fire outfit (worn with a Fire Flower: a model of its own), from its slot's copy
+                const CharacterInfo& info = characterInfo(character);
+                if (info.modFire && info.modCostume && parts[0].archive == info.modCostume)
+                    extra.push_back(PuppetPart{info.modFire}), extra.back().file = coopCostumeArchive(info.modFire, coopSlotOf(r.info.id));
+                if (yoshiPlayer)
+                    for (const char* a : {"Mario", "MarioFace", "MarioHandL", "MarioHandR"}) extra.push_back(PuppetPart{a}), extra.back().file = coopBodyArchive(a);
+                else
+                    for (const char* a : {"Yoshi", "YoshiHandL", "YoshiHandR"}) {
+                        PuppetPart part{a};
+                        const std::string arc = a;
+                        const int colour = r.info.yoshiColour;
+                        part.file = arc == "Yoshi" ? coopYoshiArchive(colour) : coopYoshiHandArchive(arc == "YoshiHandR", colour);
+                        if (!discHasFile("ObjectData/" + part.file + ".arc")) part.file = arc == "Yoshi" ? coopYoshiArchive(0) : coopYoshiHandArchive(arc == "YoshiHandR", 0);
+                        extra.push_back(std::move(part));
+                    }
+                for (PuppetPart& q : extra)
+                    if (discHasFile("ObjectData/" + q.file + ".arc") && std::none_of(parts.begin(), parts.end(), [&](const PuppetPart& x) { return x.archive == q.archive; }))
+                        parts.push_back(std::move(q));
+                if (parts.size() > kPuppetMaxParts) parts.resize(kPuppetMaxParts);
+                p.parts = std::move(parts);
+                return p;
+            };
+            Puppet p = want >= 0 ? ghostOf(want) : Puppet{};
+            if (p.parts.empty() && want != static_cast<int>(Character::Mario)) {
+                if (want >= 0) log("[time attack] the puppets' copy of " + std::string(characterInfo(want).name) + "'s model isn't there: the ghost is Mario");
+                p = ghostOf(static_cast<int>(Character::Mario));
+            }
+            if (p.parts.empty() || (p.character == static_cast<int>(Character::Mario) && p.parts[0].archive != "Mario")) {
                 log("[time attack] no ghost: the puppets' copy of Mario isn't there");
                 return;
             }
+            log("[time attack] the ghost is " + std::string(characterInfo(p.character).name) + (haveLook ? "" : " (no look recorded)"));
             add(std::move(p));
             return;
         }
@@ -1168,16 +1228,18 @@ void Machine::installCoop() {
                     if ((a & 0xFFFFFF00u) == 0xFFFFFD00u) a = c.gpr[3] + (a & 0xFF);
         }
     };
-    hook("initHand__10MarioActorFv", [this, st, initHand, stageName, startJob, finishJob, planPuppets, putString, patchBlock](CpuContext& c) {
+    hook("initHand__10MarioActorFv", [this, st, initHand, stageName, scenarioNo, isLuigi, startJob, finishJob, planPuppets, putString, patchBlock](CpuContext& c) {
         if (st->build.running && st->probing) {
             if (st->build.step(c, initHand)) return true;
             st->probing = false;
             const u32 at = st->build.results.empty() ? 0 : st->build.results[0];
             st->heapGddr = st->build.results.size() > 1 ? st->build.results[1] : 0;
             st->fileCache = st->build.results.size() > 2 ? st->build.results[2] : 0;
+            const s32 scenario = st->build.results.size() > 3 ? static_cast<s32>(st->build.results[3]) : 0;  // (for Time Attack's ghost)
+            if (st->build.results.size() > 4) st->luigi = st->build.results[4] != 0;
             const std::string stage = at && mMem->isMapped(at, 1) ? guest_string(*mMem, at, kCoopGalaxyLen - 1) : std::string();
             if (stage.empty() || stage == "FileSelect") return false;
-            planPuppets(stage);
+            planPuppets(stage, scenario);
             if (st->jobs.empty()) return false;
             putString(kName, "CoopPlayer", 0x10);
             log("[coop] making " + std::to_string(st->puppets.size()) + " puppet(s) in " + stage);
@@ -1199,7 +1261,7 @@ void Machine::installCoop() {
         st->probing = true;  // (alone too: the spares are for players who join)
         static const u32 sceneHeapGddr = mSyms.addressOf("getSceneHeapGDDR3__2MRFv");
         static const u32 fileCacheHeap = mSyms.addressOf("getFileCacheHeap__2MRFv");
-        st->build.start({{stageName}, {sceneHeapGddr}, {fileCacheHeap}});
+        st->build.start({{stageName}, {sceneHeapGddr}, {fileCacheHeap}, {scenarioNo}, {isLuigi}});
         return st->build.step(c, initHand);
     });
 
@@ -1333,12 +1395,16 @@ void Machine::installCoop() {
             s.parts.push_back(std::move(part));
         }
     };
-    // Time Attack's ghost (solo play): the spare Mario posed from a sample of the best run (nullptr:
-    // out of sight), as a remote player's puppet is from their state, but with no shadow, tag or
-    // sounds, see-through (Ice's clear look on its own copies, clearIceModel), and its models shown
-    // only while it shows (MR::showModel / hideModel calls added to `calls`).
+    // Time Attack's ghost (solo play): its puppet posed from a sample of the best run (nullptr: out of
+    // sight), as a remote player's puppet is from their state, but with no shadow, tag or sounds,
+    // see-through (Ice's clear look on its own copies, clearIceModel), and its models shown only while
+    // it shows (MR::showModel / hideModel calls added to `calls`). The power-up in the sample shows as
+    // a remote player's does where it is only colours (Fire's and Flying's suits on Mario's or Luigi's
+    // body, a costume's tint), still see-through; otherwise Ice's tint. (A power-up's own body model,
+    // Bee, Boo, Spring, Rock or Cloud, isn't one of the ghost's: in those it shows what the sample's
+    // skeleton fits, Mario's body in Mario's skeleton's suits, else nothing.)
     auto placeGhost = [this, st](Puppet& p, const PlayerState* s, std::vector<GuestChain::Call>& calls) {
-        constexpr int kGhostLook = 3000;  // PuppetPart::look: made see-through
+        constexpr int kGhostLook = 3000;  // PuppetPart::look: made see-through, in the look of player mode (look - kGhostLook)
         static const u32 hideFn = mSyms.addressOf("hideModel__2MRFP9LiveActor");
         static const u32 showFn = mSyms.addressOf("showModel__2MRFP9LiveActor");
         bool anyPosed = false;
@@ -1347,7 +1413,11 @@ void Machine::installCoop() {
         if (s) {
             const float one[3] = {s->scale, s->scale, s->scale};
             base = compose(s->rotQuat, s->pos, one);
+            // a Yoshi player on Yoshi: Mario, sent with him, sits hidden on the saddle (as on their puppet)
+            const bool yoshiShown = p.character == static_cast<int>(Character::Yoshi) &&
+                                    std::any_of(s->parts.begin(), s->parts.end(), [](const CoopPart& q) { return q.archive == "Yoshi"; });
             for (PuppetPart& part : p.parts) {
+                if (yoshiShown && part.archive.rfind("Yoshi", 0) != 0) continue;
                 const CoopPart* sp = partFor(part, *s);
                 if (!sp || static_cast<int>(sp->joints.size()) != part.joints) continue;
                 part.rel.resize(sp->joints.size());
@@ -1363,12 +1433,27 @@ void Machine::installCoop() {
         mMem->write32(p.block + kBlockShadowPos, 0), mMem->write32(p.block + kBlockShadowPos + 8, 0);  // (no shadow: far below)
         mMem->write32(p.block + kBlockShadowPos + 4, std::bit_cast<u32>(-1.0e6f));
         p.shown = p.placed = anyPosed;
+        const int mode = s && anyPosed ? s->powerUpId : 0;
         for (PuppetPart& part : p.parts) {
-            // see-through, once each (clearIceModel answers no until its model's draw buffer is made);
-            // its body in Ice's tint too, as a teammate's Ice look
-            if (part.model && !part.file.empty() && part.look != kGhostLook && clearIceModel(part.model, true)) {
-                if (part.archive == "Mario") paintCostumeLook(part.model, static_cast<int>(Character::Mario), 3, 0);
-                part.look = kGhostLook;
+            // see-through (clearIceModel answers no until its model's draw buffer is made), and painted
+            // when its look changes: Mario's or Luigi's body in Fire's or Flying's suit, else in Ice's
+            // tint, as a teammate's; a costume (paintsLook) in the power-up's tint (as Boo, a costume
+            // with a Boo accessory in its own colours), else in Ice's
+            if (part.model && !part.file.empty() && clearIceModel(part.model, true)) {
+                const bool body = part.archive == "Mario" || part.archive == "Luigi";
+                int want = 0;  // (the look of player mode `want`, 0 standing for Ice's tint)
+                if (body && (mode == 2 || mode == 7)) want = mode;
+                if (!body && paintsLook(part.archive)) want = mode == 6 && booAccessoryOf(static_cast<Character>(p.character)) ? 0 : mode == 3 ? 0 : mode;
+                if (part.look != kGhostLook + want) {
+                    part.look = kGhostLook + want;
+                    if (body) {
+                        const Character who = part.archive == "Luigi" ? Character::Luigi : Character::Mario;
+                        paintCostumeLook(part.model, static_cast<int>(who), want ? 0 : 3, 0);
+                        if (want) paintMarioSuit(part.model, want == 2 ? 2 : 1);
+                    } else if (paintsLook(part.archive)) {
+                        paintCostumeLook(part.model, p.character, want ? want : 3, p.toadColour);
+                    }
+                }
             }
             if (!part.actor || !hideFn || !showFn) continue;
             const bool want = !part.undressed && p.shown && part.posed;
@@ -1405,7 +1490,8 @@ void Machine::installCoop() {
             const std::vector<u32>& r = st->frame.results;
             if (st->soloWhere) {
                 st->soloWhere = false;
-                if (r.size() == 2) {
+                if (r.size() >= 2) {
+                    if (r.size() >= 3) st->luigi = r[2] != 0;
                     const std::string g = r[0] && mMem->isMapped(r[0], 1) ? guest_string(*mMem, r[0], kCoopGalaxyLen - 1) : std::string();
                     coopNet->setLocalInfo(static_cast<u8>(qolValue(Qol::Character)), g, static_cast<s32>(r[1]), 0, toadColourOf(*this), yoshiColourOf(*this), static_cast<u8>(qolValue(Qol::Character)));
                     timeAttackWhere(g, static_cast<s32>(r[1]));
@@ -1535,20 +1621,23 @@ void Machine::installCoop() {
                 return st->frame.step(c, behavior);
             }
             // Time Attack (time_attack.cpp): this frame counts, and with the ghost on this player's
-            // pose is the ghost's sample (Mario's skeleton always: the ghost is a spare Mario)
+            // pose is the ghost's sample (Mario's skeleton always, for a Mario ghost if its character's
+            // models aren't there when it plays)
             {
                 const u32 body = modelOf(actor);
                 PlayerState me;
                 float myPos[3] = {};
                 const bool record = timeAttackGhostWanted() && body && mMem->isMapped(body + kModelBaseMtx, 0x30);
                 if (record) poseOf(actor, body, true, me, myPos);
+                // the character shown (the ghost's look): Luigi chosen is Mario until the game plays him
+                if (record && me.characterId == static_cast<u8>(Character::Luigi) && !st->luigi) me.characterId = static_cast<u8>(Character::Mario);
                 timeAttackFrame(actor, record ? &me : nullptr);
             }
             // this stage and mission, once a second (CoopNet::localWhere: Discord's status, solo too;
             // Time Attack's stage)
             if (mMmio.viFrames() >= st->soloWhereVi + 60) {
                 st->soloWhereVi = mMmio.viFrames(), st->soloWhere = true;
-                st->frame.start({{stageName}, {scenarioNo}});
+                st->frame.start({{stageName}, {scenarioNo}, {isLuigi}});  // (Luigi: the ghost's recording names his models)
                 return st->frame.step(c, behavior);
             }
             // Time Attack's ghost (the one puppet made in solo play): posed from the best run, or out of sight

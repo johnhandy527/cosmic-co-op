@@ -22,14 +22,20 @@
 //     each sample XORed with the one before when the two are the same size (most of the bytes are the
 //     same from one to the next), then compressed (zstd). Header, little-endian: "G2CGHOST", version
 //     (u32), step (u32), the run's frames (u32), samples (u32), the samples' bytes before compression
-//     (u64).
-//   - The ghost is shown by a spare co-op puppet (coop_players.cpp: Mario's body, face and hands, made
-//     as the stage loads, in solo play too while the ghost is on), posed from the samples as a remote
-//     player's puppet is from their states, and see-through (clearIceModel, Ice's clear look). Puppets
+//     (u64); from version 2 the look it was played in (TimeAttackGhostLook): the character (u32),
+//     Toad's colour | Yoshi's colour << 8 (u32), and a mod character's mod folder and model archive
+//     (each its length, u32, and bytes; empty for the others). Version 1 (no look) plays as Mario.
+//   - The ghost is shown by a co-op puppet made for it (coop_players.cpp: the puppet a remote player of
+//     the ghost's character gets, from the puppets' own copies, made as the stage loads, in solo play
+//     too while the ghost is on; Mario's when that character's copies aren't there), posed from the
+//     samples as a remote player's puppet is from their states, and see-through (clearIceModel, Ice's
+//     clear look). Puppets
 //     are parts models with no collision and no sensors: it touches nothing. Nothing of this goes on
 //     the network: Time Attack's options are after kQolWireCount, and in a session it is off.
 
+#include "characters.hpp"
 #include "machine.hpp"
+#include "mods.hpp"
 
 #include <zstd.h>
 
@@ -52,7 +58,7 @@ namespace fs = std::filesystem;
 
 constexpr u32 kGhostStep = 2;                    // a ghost sample every 2 frames (30 a second)
 constexpr u32 kGhostMaxFrames = 60 * 60 * 20;    // runs over 20 minutes keep their time but no ghost
-constexpr u32 kGhostVersion = 1, kRecordsVersion = 1;
+constexpr u32 kGhostVersion = 2, kRecordsVersion = 1;  // (ghost 2: its look in the header; 1 still read, as Mario)
 constexpr u32 kMsgAutoRushBegin = 0x93;          // PowerStar::receiveOtherMsg: Mario touched the star
 constexpr u32 kPowerStarId = 0x90;               // PowerStar: its id (s32)
 constexpr u32 kMarioLife = 0x6B0, kMarioDeathCount = 0x6B4;  // MarioActor: health, frames to a death under way
@@ -71,11 +77,17 @@ bool timedStage(const std::string& galaxy, s32 scenario) {
     return galaxy.rfind("WorldMap", 0) != 0 && galaxy.find("FaceShip") == std::string::npos && galaxy != "FileSelect";
 }
 
-// The models of a state a ghost shows: Mario's (or Luigi's) skeleton and the Yoshi he rides, which the
-// spare puppet has; a costume, a ride or the co-op bubble are left out.
-bool ghostPart(const std::string& a) {
-    static const char* const kParts[] = {"Mario", "Luigi", "MarioFace", "LuigiFace", "MarioHandL", "MarioHandR", "Yoshi", "YoshiHandL", "YoshiHandR"};
-    return std::any_of(std::begin(kParts), std::end(kParts), [&](const char* p) { return a == p; });
+// The models of a state a ghost keeps: Mario's (or Luigi's) skeleton (what a Mario ghost shows, the
+// look's fallback), the Yoshi he rides, the stage's ride (a Star Ball, a Fluzzard), and the character's
+// own model (its costume, the mods one, its fire outfit), which its puppet has; a power-up's own body
+// model or the co-op bubble are left out (no puppet of the ghost's has them).
+bool ghostPart(const std::string& a, int character) {
+    static const char* const kParts[] = {"Mario", "Luigi", "MarioFace", "LuigiFace", "MarioHandL", "MarioHandR", "Yoshi", "YoshiHandL", "YoshiHandR", "Tamakoro", "GliBird"};
+    if (std::any_of(std::begin(kParts), std::end(kParts), [&](const char* p) { return a == p; })) return true;
+    const CharacterInfo& info = characterInfo(character);
+    for (const char* p : {info.costume, info.modCostume, info.modFire})
+        if (p && a == p) return true;
+    return false;
 }
 
 void put32(std::string& out, u32 v) {
@@ -85,6 +97,39 @@ u32 get32(const std::string& in, std::size_t at) {
     u32 v = 0;
     for (int i = 0; i < 4 && at + i < in.size(); i++) v |= static_cast<u32>(static_cast<u8>(in[at + i])) << (8 * i);
     return v;
+}
+
+// A ghost file's header (its look from version 2), and where its compressed samples start.
+struct GhostHeader {
+    u32 version = 0, step = 0, frames = 0, count = 0;
+    u64 rawSize = 0;
+    std::size_t dataAt = 0;
+    Machine::TimeAttackGhostLook look;
+};
+bool readGhostHeader(const std::string& file, GhostHeader& h) {
+    std::size_t at = sizeof kGhostMagic + 6 * 4;
+    if (file.size() < at || std::memcmp(file.data(), kGhostMagic, sizeof kGhostMagic) != 0) return false;
+    h.version = get32(file, 8), h.step = get32(file, 12), h.frames = get32(file, 16), h.count = get32(file, 20);
+    h.rawSize = get32(file, 24) | static_cast<u64>(get32(file, 28)) << 32;
+    h.look = {};
+    if (h.version < 1 || h.version > kGhostVersion || h.step < 1 || h.step > 60 || h.rawSize > (256u << 20)) return false;
+    if (h.version >= 2) {
+        if (file.size() < at + 8) return false;
+        const u32 character = get32(file, at), colours = get32(file, at + 4);
+        at += 8;
+        h.look.character = character < static_cast<u32>(Character::Count) ? static_cast<int>(character) : 0;
+        h.look.toadColour = static_cast<u8>(colours), h.look.yoshiColour = static_cast<u8>(colours >> 8);
+        for (std::string* text : {&h.look.mod, &h.look.model}) {
+            if (file.size() < at + 4) return false;
+            const u32 n = get32(file, at);
+            at += 4;
+            if (n > 256 || file.size() < at + n) return false;
+            text->assign(file, at, n);
+            at += n;
+        }
+    }
+    h.dataAt = at;
+    return true;
 }
 
 // A file written whole or not at all (a .tmp, then renamed over the old one).
@@ -186,6 +231,7 @@ struct TimeAttackState {
     u32 frames = 0;
     std::vector<std::vector<u8>> samples;  // its ghost samples, every kGhostStep frames
     bool recording = false;                // ... taken from its first frame (no pose then: no ghost of it)
+    std::map<int, u32> lookSamples;        // ... the character each was played as (the ghost keeps the most played one)
     s32 touchedStar = 0;                   // the star Mario last touched, and when (VI frame)
     u64 touchedVi = 0;
     u32 best = 0;                          // the best for this mission's star before this attempt (0: none)
@@ -213,7 +259,7 @@ void Machine::installTimeAttack() {
     hook("__ct__9GameSceneFv", [ta, publish](CpuContext&) {
         ta->starterMade = ta->starterDone = false, ta->introVi = 0;
         ta->phase = kWaiting, ta->whereKnown = false, ta->galaxy.clear(), ta->scenario = 0;
-        ta->frames = 0, ta->samples.clear(), ta->recording = false, ta->touchedStar = 0, ta->touchedVi = 0, ta->best = ta->result = ta->beaten = 0, ta->newBest = false;
+        ta->frames = 0, ta->samples.clear(), ta->lookSamples.clear(), ta->recording = false, ta->touchedStar = 0, ta->touchedVi = 0, ta->best = ta->result = ta->beaten = 0, ta->newBest = false;
         ta->ghost.clear(), ta->ghostLoaded = false, ta->ghostFrames = 0, ta->decodedAt[0] = ta->decodedAt[1] = ~std::size_t(0);
         publish();
         return false;
@@ -261,6 +307,18 @@ void Machine::installTimeAttack() {
                     std::string file(kGhostMagic, sizeof kGhostMagic);
                     put32(file, kGhostVersion), put32(file, kGhostStep), put32(file, ta->result), put32(file, static_cast<u32>(ta->samples.size()));
                     put32(file, static_cast<u32>(raw.size())), put32(file, static_cast<u32>(static_cast<u64>(raw.size()) >> 32));
+                    // its look: the character most of the run was played as, this player's colours, and
+                    // for a mod's character its mod and model (its Custom slot may differ next time)
+                    int character = 0;
+                    u32 most = 0;
+                    for (const auto& [ch, k] : ta->lookSamples)
+                        if (k > most) character = ch, most = k;
+                    const u32 toad = static_cast<u32>(std::clamp(qolValue(Qol::ToadColor), 0, 255)), yoshi = static_cast<u32>(std::clamp(qolValue(Qol::YoshiColor), 0, 255));
+                    put32(file, static_cast<u32>(character)), put32(file, toad | yoshi << 8);
+                    std::string mod, model;
+                    if (isCustomCharacter(character) && characterInfo(character).costume)
+                        mod = customCharacterFolder(character).filename().string().substr(0, 256), model = std::string(characterInfo(character).costume).substr(0, 256);
+                    for (const std::string* text : {&mod, &model}) put32(file, static_cast<u32>(text->size())), file += *text;
                     file.append(packed.data(), n);
                     const fs::path path = ghostPath(timeAttackDir, ta->galaxy, ta->scenario, star);
                     if (writeWhole(path, file)) log("[time attack] ghost kept: " + path.filename().string() + ", " + std::to_string(file.size() / 1024) + " KB");
@@ -288,12 +346,13 @@ void Machine::installTimeAttack() {
         });
 }
 
-void Machine::timeAttackWhere(const std::string& galaxy, s32 scenario) {
+// This profile's records (read once, again when the folder changes), and the star whose best and
+// ghost a mission plays against: the mission's own star's (its number), else its quickest star's.
+// Returns that best (0: none).
+u32 Machine::timeAttackBestOf(const std::string& galaxy, s32 scenario, s32& star) {
     TimeAttackState* ta = mTimeAttack.get();
-    if (!ta || (ta->whereKnown && galaxy == ta->galaxy && scenario == ta->scenario)) return;
-    ta->galaxy = galaxy, ta->scenario = scenario, ta->whereKnown = !galaxy.empty();
-    if (!ta->whereKnown || !timedStage(galaxy, scenario) || timeAttackDir.empty()) return;
-    // this profile's records (read once, again when the folder changes)
+    star = scenario;
+    if (!ta || timeAttackDir.empty()) return 0;
     if (!ta->loaded || ta->loadedFrom != timeAttackDir) {
         ta->loaded = true, ta->loadedFrom = timeAttackDir, ta->records.clear();
         std::istringstream in(readWhole(timeAttackDir / "records.txt"));
@@ -306,38 +365,60 @@ void Machine::timeAttackWhere(const std::string& galaxy, s32 scenario) {
             }
             std::istringstream l(line);
             std::string g;
-            s32 sc = 0, star = 0;
+            s32 sc = 0, st = 0;
             u32 frames = 0;
-            if (version == static_cast<int>(kRecordsVersion) && (l >> g >> sc >> star >> frames) && frames > 0) ta->records[starKey(g, sc, star)] = frames;
+            if (version == static_cast<int>(kRecordsVersion) && (l >> g >> sc >> st >> frames) && frames > 0) ta->records[starKey(g, sc, st)] = frames;
         }
         log("[time attack] " + std::to_string(ta->records.size()) + " personal best(s) in " + (timeAttackDir / "records.txt").string());
     }
-    // the best to beat and its ghost: the mission's own star's (its number), else the quickest star of the mission
-    s32 star = scenario;
     auto best = ta->records.find(starKey(galaxy, scenario, scenario));
     if (best == ta->records.end()) {
         const std::string prefix = galaxy + " " + std::to_string(scenario) + " ";
         for (auto it = ta->records.lower_bound(prefix); it != ta->records.end() && it->first.rfind(prefix, 0) == 0; ++it)
             if (best == ta->records.end() || it->second < best->second) best = it, star = std::atoi(it->first.c_str() + prefix.size());
     }
-    ta->best = best != ta->records.end() ? best->second : 0;
+    return best != ta->records.end() ? best->second : 0;
+}
+
+bool Machine::timeAttackGhostLook(const std::string& galaxy, s32 scenario, TimeAttackGhostLook& out) {
+    out = {};
+    if (!mTimeAttack || !timedStage(galaxy, scenario)) return false;
+    s32 star = scenario;
+    if (!timeAttackBestOf(galaxy, scenario, star)) return false;
+    // (the header only: the samples are read by timeAttackWhere, once the attempt's stage is known)
+    std::ifstream f(ghostPath(timeAttackDir, galaxy, scenario, star), std::ios::binary);
+    std::string head(sizeof kGhostMagic + 6 * 4 + 8 + 2 * (4 + 256), '\0');
+    f.read(head.data(), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(std::max<std::streamsize>(f.gcount(), 0)));
+    GhostHeader h;
+    if (!readGhostHeader(head, h)) return false;
+    out = h.look;
+    return true;
+}
+
+void Machine::timeAttackWhere(const std::string& galaxy, s32 scenario) {
+    TimeAttackState* ta = mTimeAttack.get();
+    if (!ta || (ta->whereKnown && galaxy == ta->galaxy && scenario == ta->scenario)) return;
+    ta->galaxy = galaxy, ta->scenario = scenario, ta->whereKnown = !galaxy.empty();
+    if (!ta->whereKnown || !timedStage(galaxy, scenario) || timeAttackDir.empty()) return;
+    // the best to beat and its ghost
+    s32 star = scenario;
+    ta->best = timeAttackBestOf(galaxy, scenario, star);
     ta->ghost.clear(), ta->ghostLoaded = false, ta->decodedAt[0] = ta->decodedAt[1] = ~std::size_t(0);
     if (!ta->best) return;
     const std::string file = readWhole(ghostPath(timeAttackDir, galaxy, scenario, star));
-    const std::size_t head = sizeof kGhostMagic + 6 * 4;
-    if (file.size() < head || std::memcmp(file.data(), kGhostMagic, sizeof kGhostMagic) != 0 || get32(file, 8) != kGhostVersion) return;
-    const u32 step = get32(file, 12), frames = get32(file, 16), count = get32(file, 20);
-    const u64 rawSize = get32(file, 24) | static_cast<u64>(get32(file, 28)) << 32;
-    if (step < 1 || step > 60 || rawSize > (256u << 20)) return;
-    std::string raw(static_cast<std::size_t>(rawSize), '\0');
-    const std::size_t n = ZSTD_decompress(raw.data(), raw.size(), file.data() + head, file.size() - head);
-    if (ZSTD_isError(n) || n != rawSize || !unpackSamples(raw, count, ta->ghost)) {
+    GhostHeader h;
+    if (!readGhostHeader(file, h)) return;
+    std::string raw(static_cast<std::size_t>(h.rawSize), '\0');
+    const std::size_t n = ZSTD_decompress(raw.data(), raw.size(), file.data() + h.dataAt, file.size() - h.dataAt);
+    if (ZSTD_isError(n) || n != h.rawSize || !unpackSamples(raw, h.count, ta->ghost)) {
         ta->ghost.clear();
         log("[time attack] the ghost of " + galaxy + " " + std::to_string(scenario) + " can't be read");
         return;
     }
-    ta->ghostStep = step, ta->ghostFrames = frames, ta->ghostLoaded = !ta->ghost.empty();
-    log("[time attack] ghost of " + galaxy + " " + std::to_string(scenario) + ": " + std::to_string(count) + " samples");
+    ta->ghostStep = h.step, ta->ghostFrames = h.frames, ta->ghostLoaded = !ta->ghost.empty();
+    log("[time attack] ghost of " + galaxy + " " + std::to_string(scenario) + ": " + std::to_string(h.count) + " samples (version " + std::to_string(h.version) + ", character " +
+        std::to_string(h.look.character) + (h.look.model.empty() ? "" : ", mod " + h.look.mod + " model " + h.look.model) + ")");
 }
 
 void Machine::timeAttackFrame(u32 actor, const PlayerState* pose) {
@@ -354,7 +435,7 @@ void Machine::timeAttackFrame(u32 actor, const PlayerState* pose) {
             const bool flyIn = ta->starterMade && !ta->starterDone && !(ta->introVi && vi > ta->introVi + 30);
             const bool demo = mDemoDirector && vi <= mDemoDirVi + 2 && mMem->isMapped(mDemoDirector + kDemoActive, 1) && mMem->read8(mDemoDirector + kDemoActive) != 0;
             if (!flyIn && vi > ta->introVi + 2 && !demo && !dead) {
-                ta->phase = kRunning, ta->frames = 0, ta->samples.clear(), ta->recording = pose != nullptr;
+                ta->phase = kRunning, ta->frames = 0, ta->samples.clear(), ta->lookSamples.clear(), ta->recording = pose != nullptr;
                 log("[time attack] " + ta->galaxy + " " + std::to_string(ta->scenario) + ": go");
             }
         }
@@ -367,8 +448,9 @@ void Machine::timeAttackFrame(u32 actor, const PlayerState* pose) {
                 if (pose) {
                     PlayerState s = *pose;
                     s.playerId = 0, s.tick = ta->frames, s.sounds.clear();
-                    std::erase_if(s.parts, [](const CoopPart& p) { return !ghostPart(p.archive); });
+                    std::erase_if(s.parts, [&](const CoopPart& p) { return !ghostPart(p.archive, pose->characterId); });
                     ta->samples.push_back(CoopNet::encodeState(s));
+                    ta->lookSamples[pose->characterId]++;
                 } else {
                     ta->samples.push_back(ta->samples.back());  // (no pose this frame: the last again)
                 }
