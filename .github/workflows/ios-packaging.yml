@@ -2,25 +2,9 @@ name: iOS IPA packaging
 
 on:
   workflow_dispatch:
-  # PR diffs keep code checks attached to the head after docs-only pushes.
+  # Unfiltered PRs cover every build input and large upstream release merges.
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/ios-packaging.yml'
-      - '.github/workflows/apple-packaging.yml'
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - 'runtime/**'
-      - 'src/**'
-      - 'third_party/**'
-      - 'data/**'
-      - 'tools/coop_relay/**'
-      - 'tools/dxc/**'
-      - 'tools/patch_sdl_*.py'
-      - 'tools/build_metal.py'
-      - 'tools/install_spirv_cross.sh'
-      - 'tools/package_ios.sh'
-      - 'tools/coop_net_test.cpp'
   # Feature branches build via PR or Run workflow, not a second push run.
   push:
     branches: [main]

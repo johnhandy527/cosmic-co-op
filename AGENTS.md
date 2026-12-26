@@ -91,19 +91,15 @@ described in [Apple builds and crossplay](docs/APPLE_BUILDS.md). That guide
 also covers the unsigned iOS app probe and the separate device/crossplay checks.
 A passing loopback CTest does not verify iOS gameplay or mixed-device crossplay.
 
-The packaging workflows build PRs to `main` using the whole PR's paths, and
-pushes to `main`. Core portability builds PRs and pushes for `main` and
-`ios-port`. An `ios-port` PR into `main` intentionally gets both core runs.
+The packaging workflows build every PR to `main` (including docs-only PRs),
+and path-matching pushes to `main`. Core portability builds PRs and pushes for
+`main` and `ios-port`. An `ios-port` PR into `main` intentionally gets both core runs.
 The reverse (`main` into `ios-port`) also gets both core runs.
 Other branches no longer build by themselves: open a (draft) PR, or select
 **Actions > workflow > Run workflow > Use workflow from > your branch**.
 All three workflows retain manual dispatch and support fork PRs.
-Packaging keeps matching path filters on push and PR events; a docs-only
-follow-up push cannot hide a code-changing PR's checks.
-GitHub evaluates path filters against at most the first 300 changed files.
-For unusually large PRs, use **Run workflow** on the PR branch for both
-packaging workflows and verify those checks explicitly; this is a platform
-limit, not an automatic fallback provided by these workflows.
+Only main's packaging push filters have GitHub's 300-file diff limit.
+Use **Run workflow** if a large main push misses packaging; PRs are unfiltered.
 
 ## Full application: Windows build
 

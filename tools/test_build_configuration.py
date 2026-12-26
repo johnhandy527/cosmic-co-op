@@ -30,11 +30,11 @@ class BuildConfigurationTest(unittest.TestCase):
                     self.assertIn("    branches: " + expected + "\n", events[event])
                     self.assertNotIn("branches-ignore:", events[event])
                 if name != "ios-port-core.yml":
-                    # Equal path lists mean PRs use the cumulative diff, while
-                    # merges still rebuild the same code paths on main.
+                    # Unfiltered PRs retain all existing coverage, including
+                    # upstream release merges exceeding GitHub's 300-file cap.
+                    self.assertNotRegex(events["pull_request"], r"(?m)^    paths(?:-ignore)?:")
                     paths = lambda event: re.findall(r"^      - (.+)$", events[event], re.MULTILINE)
                     self.assertTrue(paths("push"))
-                    self.assertEqual(paths("push"), paths("pull_request"))
                     for path in ("'tools/coop_relay/**'", "'third_party/**'",
                                  "'tools/patch_sdl_*.py'", "'data/**'", "'tools/dxc/**'"):
                         self.assertIn(path, paths("push"))
@@ -45,6 +45,7 @@ class BuildConfigurationTest(unittest.TestCase):
 
     def test_core_jobs_have_read_only_permissions_and_timeouts(self):
         source = (ROOT / ".github/workflows/ios-port-core.yml").read_text()
+        self.assertIn("\npermissions:\n", source)
         permissions = source.split("\npermissions:\n", 1)[1].split("\njobs:\n", 1)[0]
         scopes = [line.strip() for line in permissions.splitlines()
                   if line.strip() and not line.lstrip().startswith("#")]
