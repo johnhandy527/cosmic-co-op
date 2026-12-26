@@ -16,6 +16,9 @@
 // their own here (they joined, or changed character, while the stage was under way) is shown by a
 // spare, and is asked (CoopPlayerInfo::standIns) to send Mario's skeleton as well as their own
 // models, so the spare moves as they do; from the next stage on they have their own puppet.
+// In solo play with Time Attack's ghost on (time_attack.cpp) one spare Mario is made too, the ghost:
+// this player's pose goes to Time Attack's recording instead of the network, and the spare is posed
+// from the best run's samples, see-through (clearIceModel), with no shadow, tag or sounds.
 
 #include "characters.hpp"
 #include "coop_net.hpp"
@@ -286,6 +289,7 @@ struct Puppet {
     bool spare = false;  // Mario's models, for whoever has no puppet of their own
     bool stale = false;  // its Yoshi isn't its player's colour any more (they changed it): never picked again
     bool selfBubble = false;  // only the water bubble, round this player when they are in a co-op bubble (never anyone's)
+    bool ghost = false;  // Time Attack's ghost (solo play): a spare Mario posed from the best run, never a player's
     bool bound = false;  // showing `player` (by id, and their name: ids are reused)
     u8 player = 0;
     std::string name;
@@ -379,6 +383,7 @@ struct CoopState {
     bool late = false;        // the running jobs are mid-stage ones
     bool lateStart = false;   // mid-stage jobs waiting to start
     bool soloWhere = false;   // the running chain asks only this stage and mission (no session: Discord's status)
+    bool ghostChain = false;  // the running chain only shows and hides the ghost's models (solo play, Time Attack)
     u64 soloWhereVi = 0;
     u32 allocAt = 0;          // the running job's block allocation: its call's index
     u32 heapGddr = 0;         // the stage's MEM2 heap (MR::getSceneHeapGDDR3), asked as it loads
@@ -653,7 +658,7 @@ void Machine::installCoop() {
         return false;
     });
     hook("init__15DrawBufferGroupFl", [this](CpuContext& c) {
-        if (coopNet->active()) c.gpr[4] += 16;
+        if (coopNet->active() || timeAttackGhostWanted()) c.gpr[4] += 16;  // (Time Attack's ghost is a puppet too)
         return false;
     });
     hook("registerDrawBuffer__16DrawBufferHolderFP9LiveActorl", [st](CpuContext& c) {
@@ -668,7 +673,7 @@ void Machine::installCoop() {
         if (!mMem->isMapped(g, 0x24) || idx >= mMem->read32(g + 8)) return;
         const u32 exec = mMem->read32(mMem->read32(g) + idx * 4);
         if (mMem->isMapped(exec + 0x18, 4) && mMem->read32(exec + 0x18) == 1) mMem->write32(exec + 0x18, 4);
-    }, [this] { return coopNet->active(); });
+    }, [this] { return coopNet->active() || timeAttackGhostWanted(); });
     hook("registerActor__20NameObjExecuteHolderFP7NameObjiiii", [st](CpuContext& c) {
         st->execHolder = c.gpr[3];
         return false;
@@ -761,6 +766,7 @@ void Machine::installCoop() {
         st->haveLast = false;
         st->capture = {}, st->pendingSounds.clear(), st->recentSounds.clear();
         st->spareYoshiColour = 0, st->spareYoshiGreen.clear();
+        st->soloWhereVi = 0, st->ghostChain = false;  // (solo: the new stage's name at once, for Time Attack)
         return false;
     });
 
@@ -1078,6 +1084,26 @@ void Machine::installCoop() {
             for (std::size_t k = 0; k < p.parts.size() && k < kPuppetMaxParts; k++) st->jobs.push_back({st->puppets.size(), k});
             st->puppets.push_back(std::move(p));
         };
+        // solo play (made for Time Attack's ghost): that one spare Mario, his Yoshi too (no ride, no bubble).
+        // Only from the puppets' own copies: the ghost is made see-through, and a model sharing this
+        // player's own model data would make him see-through too. Without Mario's copy, no ghost.
+        if (!coopNet->active()) {
+            Puppet p;
+            p.spare = p.ghost = true;
+            p.name = "Ghost";
+            for (const char* a : {"Mario", "MarioFace", "MarioHandL", "MarioHandR", "Yoshi", "YoshiHandL", "YoshiHandR"}) {
+                PuppetPart part{a};
+                const std::string arc = part.archive;
+                part.file = arc == "Yoshi" ? coopYoshiArchive(0) : arc.rfind("YoshiHand", 0) == 0 ? coopYoshiHandArchive(arc == "YoshiHandR", 0) : coopBodyArchive(arc);
+                if (discHasFile("ObjectData/" + part.file + ".arc")) p.parts.push_back(std::move(part));
+            }
+            if (p.parts.empty() || p.parts[0].archive != "Mario") {
+                log("[time attack] no ghost: the puppets' copy of Mario isn't there");
+                return;
+            }
+            add(std::move(p));
+            return;
+        }
         int others = 0;
         for (const CoopRemote& r : coopNet->remotes()) {
             if (!r.info.present || r.info.id == coopNet->localId()) continue;
@@ -1166,7 +1192,7 @@ void Machine::installCoop() {
             if (startJob()) return st->build.step(c, initHand);
             return false;
         }
-        if (st->built || !coopNet->active()) return false;
+        if (st->built || !(coopNet->active() || timeAttackGhostWanted())) return false;  // (solo: Time Attack's ghost)
         st->built = true;
         st->actor = c.gpr[3];
         st->puppets.clear(), st->jobs.clear(), st->job = 0;
@@ -1210,7 +1236,148 @@ void Machine::installCoop() {
         }
         log("[coop] the spares' Yoshi painted in colour " + std::to_string(k) + " (" + std::to_string(painted) + " textures)");
     };
-    hook("updateBehavior__10MarioActorFv", [this, st, undoLateRequests, paintSpareYoshi, addHands, shapesOf, brkFrame, startSound, startLevelSound, behavior, modelOf, jointsOf, anmOf, localParts, stageName, scenarioNo, screenW, screenH, screenPos, isLuigi, startJob, finishJob, patchBlock, partsOf](CpuContext& c) {
+    // This player's pose as the co-op state carries it, from last frame's final pose (every model's
+    // joints are done by the time his next updateBehavior starts): his base matrix, power-up, flags,
+    // animation, and each model drawn for him (withBase: Mario's skeleton too). For the network, and
+    // in solo play for Time Attack's ghost. `body` is his body's model; myPos gets where he is.
+    auto poseOf = [this, st, modelOf, localParts, addHands, jointsOf, anmOf, shapesOf](u32 actor, u32 body, bool withBase, PlayerState& s, float myPos[3]) {
+        M34 base = readM34(*mMem, body + kModelBaseMtx);
+        // in a bubble the joints are measured from its centre, the place both sides draw the pose
+        // from (riding Yoshi, Mario's base is the saddle, off the centre)
+        float bubbleAt[3];
+        const bool inBubble = coopBubbleSelf(bubbleAt);
+        if (inBubble)
+            for (int i = 0; i < 3; i++) base.m[i][3] = bubbleAt[i];
+        const M34 inv = inverse(base);
+        s.tick = static_cast<u32>(mMmio.viFrames());
+        s.characterId = static_cast<u8>(qolValue(Qol::Character));
+        const u16 mode = mMem->read16(actor + kPlayerMode);
+        s.powerUpId = static_cast<u8>(mode);
+        mCoopPowerUp = mode;
+        const u32 mario = mMem->read32(actor + kMarioMario);
+        // in the air: Mario +0x0C without 0x40000000 (on the ground, what MarioAccess::isOnGround reads)
+        const bool inAir = mMem->isMapped(mario + 0x0C, 4) && !(mMem->read32(mario + 0x0C) & 0x40000000u);
+        s.actionFlags = static_cast<u8>((mode == kModeYoshi ? kCoopRidingYoshi : 0) | (inAir ? kCoopInAir : 0));
+        // spinning: Mario +0x0C bit 0x10000 (what MR::isPlayerSwingAction tests)
+        if (mMem->isMapped(mario + 0x0C, 4) && (mMem->read32(mario + 0x0C) & 0x10000u)) s.actionFlags |= kCoopSpinning;
+        s.faceVariant = mMem->read8(actor + kFaceVariantNo);
+        // his animation and its frame (XanimePlayer::getCurrentBckName, and its frame control)
+        {
+            const u32 mm = mMem->read32(actor + kActorModelManager);
+            const u32 xp = mMem->isMapped(mm + kMmXanime, 4) ? mMem->read32(mm + kMmXanime) : 0;
+            const u32 nameAt = xp && mMem->isMapped(xp + kXanimeBckName, 4) ? mMem->read32(xp + kXanimeBckName) : 0;
+            if (nameAt && mMem->isMapped(nameAt, 1)) {
+                const std::string name = guest_string(*mMem, nameAt, 63);
+                s.bckAnimHash = coopAnimHash(name);
+                // spinning, ground-pounding (the others' dust; PvP pushes)
+                if (name.find("Spin") != std::string::npos) s.actionFlags |= kCoopSpinning;
+                if (name.rfind("HipDrop", 0) == 0) s.actionFlags |= kCoopGroundPound;
+                if (st->animNames.size() < 4096) st->animNames.emplace(s.bckAnimHash, name);
+                const u32 fc = mMem->read32(xp + kXanimeFrameCtrl);
+                if (fc && mMem->isMapped(fc + kFrameCtrlFrame, 4)) s.bckFrame = mMem->read_f32(fc + kFrameCtrlFrame);
+            }
+        }
+        float q[4], t[3], sc[3];
+        decompose(base, q, t, sc);
+        for (int i = 0; i < 3; i++) s.pos[i] = myPos[i] = t[i];
+        if (inBubble) s.actionFlags |= kCoopBubble;  // (s.pos is its centre, from base)
+        for (int i = 0; i < 4; i++) s.rotQuat[i] = q[i];
+        s.scale = sc[1];
+        for (int i = 0; i < 3; i++) s.vel[i] = st->haveLast ? t[i] - st->lastPos[i] : 0.0f, st->lastPos[i] = t[i];
+        st->haveLast = true;
+        std::vector<std::pair<u32, std::string>> parts;
+        localParts(actor, parts);
+        // Mario's own models too when asked (withBase: a costume and Yoshi are posed from his
+        // skeleton, so a spare showing them moves as they do), unless they are there already.
+        bool haveBase = false;
+        for (const auto& pr : parts) haveBase |= pr.second == "Mario" || pr.second == "Luigi";
+        if (withBase && !haveBase) {
+            if (const u32 b = modelOf(actor)) parts.push_back({b, st->luigi ? "Luigi" : "Mario"});
+            const u32 face = mMem->isMapped(actor + kFacePiece, 4) ? mMem->read32(actor + kFacePiece) : 0;
+            if (const u32 fm = modelOf(face)) parts.push_back({fm, st->luigi ? "LuigiFace" : "MarioFace"});
+            addHands(actor, parts);
+        }
+        for (const auto& [model, archive] : parts) {
+            const int n = jointsOf(model);
+            const u32 anm = anmOf(model);
+            if (n <= 0 || n > kCoopMaxJoints || !anm || !mMem->isMapped(anm, n * 0x30u)) continue;
+            CoopPart part;
+            part.archive = archive;
+            // the face's expression and the hands' poses (which of their joints 1..n shows)
+            if (archive == "MarioFace" || archive == "LuigiFace") part.select = s.faceVariant;
+            else if (archive == "MarioHandL") part.select = mMem->read8(actor + kHandPoseL);
+            else if (archive == "MarioHandR") part.select = mMem->read8(actor + kHandPoseR);
+            else if (archive == "YoshiHandL" || archive == "YoshiHandR") {
+                const u32 holder = mMem->isMapped(actor + kMarioYoshiHolder, 4) ? mMem->read32(actor + kMarioYoshiHolder) : 0;
+                const u32 yoshi = holder && mMem->isMapped(holder, 4) ? mMem->read32(holder) : 0;
+                const u32 set = yoshi && mMem->isMapped(yoshi + kYoshiHands, 4) ? mMem->read32(yoshi + kYoshiHands) : 0;
+                const u32 ctl = set && mMem->isMapped(set + kYoshiHandCtlR, 4) ? mMem->read32(set + (archive == "YoshiHandL" ? kYoshiHandCtlL : kYoshiHandCtlR)) : 0;
+                if (ctl && mMem->isMapped(ctl + kHandCtlPose, 1)) part.select = mMem->read8(ctl + kHandCtlPose);
+            }
+            // the shapes it hides now (Yoshi's eyes blink by hiding and showing shapes)
+            const std::vector<u32> shapes = shapesOf(mMem->read32(model + kModelData));
+            for (std::size_t k = 0; k < shapes.size() && k < 64; k++)
+                if (mMem->read32(shapes[k] + kShapeFlags) & 1) part.hidden |= u64(1) << k;
+            {  // G2C_COOP_LOG=1 (testing): each part's hidden shapes, when they change
+                static const bool trace = std::getenv("G2C_COOP_LOG") != nullptr;
+                static std::map<std::string, u64> last;
+                if (trace && (!last.count(archive) || last[archive] != part.hidden)) {
+                    last[archive] = part.hidden;
+                    char b[128];
+                    std::snprintf(b, sizeof b, "[coop] sending %s: %zu shapes, hidden %016llX", archive.c_str(), shapes.size(), static_cast<unsigned long long>(part.hidden));
+                    log(b);
+                }
+            }
+            part.joints.reserve(n);
+            for (int i = 0; i < n; i++) part.joints.push_back(packJoint(mul(inv, readM34(*mMem, anm + i * 0x30))));
+            s.parts.push_back(std::move(part));
+        }
+    };
+    // Time Attack's ghost (solo play): the spare Mario posed from a sample of the best run (nullptr:
+    // out of sight), as a remote player's puppet is from their state, but with no shadow, tag or
+    // sounds, see-through (Ice's clear look on its own copies, clearIceModel), and its models shown
+    // only while it shows (MR::showModel / hideModel calls added to `calls`).
+    auto placeGhost = [this, st](Puppet& p, const PlayerState* s, std::vector<GuestChain::Call>& calls) {
+        constexpr int kGhostLook = 3000;  // PuppetPart::look: made see-through
+        static const u32 hideFn = mSyms.addressOf("hideModel__2MRFP9LiveActor");
+        static const u32 showFn = mSyms.addressOf("showModel__2MRFP9LiveActor");
+        bool anyPosed = false;
+        M34 base = hiddenMtx();
+        for (PuppetPart& part : p.parts) part.posed = false;
+        if (s) {
+            const float one[3] = {s->scale, s->scale, s->scale};
+            base = compose(s->rotQuat, s->pos, one);
+            for (PuppetPart& part : p.parts) {
+                const CoopPart* sp = partFor(part, *s);
+                if (!sp || static_cast<int>(sp->joints.size()) != part.joints) continue;
+                part.rel.resize(sp->joints.size());
+                for (std::size_t i = 0; i < sp->joints.size(); i++) part.rel[i] = unpackJoint(sp->joints[i]);
+                part.posed = true;
+                part.expression = sp->select != 0xFF ? sp->select : (part.archive == "MarioFace" || part.archive == "LuigiFace") ? s->faceVariant : 0xFF;
+                part.hidden = sp->hidden;
+                if (!part.file.empty() && part.model) st->drawMasks.push_back({mMem->read32(part.model + kModelData), part.hidden});
+                anyPosed = true;
+            }
+        }
+        writeM34(*mMem, p.block + kBlockMtx, anyPosed ? base : hiddenMtx());
+        mMem->write32(p.block + kBlockShadowPos, 0), mMem->write32(p.block + kBlockShadowPos + 8, 0);  // (no shadow: far below)
+        mMem->write32(p.block + kBlockShadowPos + 4, std::bit_cast<u32>(-1.0e6f));
+        p.shown = p.placed = anyPosed;
+        for (PuppetPart& part : p.parts) {
+            // see-through, once each (clearIceModel answers no until its model's draw buffer is made);
+            // its body in Ice's tint too, as a teammate's Ice look
+            if (part.model && !part.file.empty() && part.look != kGhostLook && clearIceModel(part.model, true)) {
+                if (part.archive == "Mario") paintCostumeLook(part.model, static_cast<int>(Character::Mario), 3, 0);
+                part.look = kGhostLook;
+            }
+            if (!part.actor || !hideFn || !showFn) continue;
+            const bool want = !part.undressed && p.shown && part.posed;
+            if (want == part.drawn) continue;
+            part.drawn = want;
+            calls.push_back({want ? showFn : hideFn, {part.actor}});
+        }
+    };
+    hook("updateBehavior__10MarioActorFv", [this, st, poseOf, placeGhost, undoLateRequests, paintSpareYoshi, addHands, shapesOf, brkFrame, startSound, startLevelSound, behavior, modelOf, jointsOf, anmOf, localParts, stageName, scenarioNo, screenW, screenH, screenPos, isLuigi, startJob, finishJob, patchBlock, partsOf](CpuContext& c) {
         // models made mid-stage: their jobs' chains, between frames
         if (st->late && st->build.running && !st->frame.running) {
             patchBlock(c);
@@ -1241,7 +1408,12 @@ void Machine::installCoop() {
                 if (r.size() == 2) {
                     const std::string g = r[0] && mMem->isMapped(r[0], 1) ? guest_string(*mMem, r[0], kCoopGalaxyLen - 1) : std::string();
                     coopNet->setLocalInfo(static_cast<u8>(qolValue(Qol::Character)), g, static_cast<s32>(r[1]), 0, toadColourOf(*this), yoshiColourOf(*this), static_cast<u8>(qolValue(Qol::Character)));
+                    timeAttackWhere(g, static_cast<s32>(r[1]));
                 }
+                return false;
+            }
+            if (st->ghostChain) {  // (the ghost's models shown or hidden: nothing to read)
+                st->ghostChain = false;
                 return false;
             }
             if (r.size() >= 5) {
@@ -1362,118 +1534,55 @@ void Machine::installCoop() {
                 st->frame.start({{onCtl, {1}}});
                 return st->frame.step(c, behavior);
             }
-            // this stage and mission, once a second (CoopNet::localWhere: Discord's status, solo too)
+            // Time Attack (time_attack.cpp): this frame counts, and with the ghost on this player's
+            // pose is the ghost's sample (Mario's skeleton always: the ghost is a spare Mario)
+            {
+                const u32 body = modelOf(actor);
+                PlayerState me;
+                float myPos[3] = {};
+                const bool record = timeAttackGhostWanted() && body && mMem->isMapped(body + kModelBaseMtx, 0x30);
+                if (record) poseOf(actor, body, true, me, myPos);
+                timeAttackFrame(actor, record ? &me : nullptr);
+            }
+            // this stage and mission, once a second (CoopNet::localWhere: Discord's status, solo too;
+            // Time Attack's stage)
             if (mMmio.viFrames() >= st->soloWhereVi + 60) {
                 st->soloWhereVi = mMmio.viFrames(), st->soloWhere = true;
                 st->frame.start({{stageName}, {scenarioNo}});
                 return st->frame.step(c, behavior);
             }
+            // Time Attack's ghost (the one puppet made in solo play): posed from the best run, or out of sight
+            Puppet* ghost = nullptr;
             for (Puppet& p : st->puppets)
-                if (p.block && p.shown) writeM34(*mMem, p.block + kBlockMtx, hiddenMtx()), p.shown = false;
-            std::lock_guard<std::mutex> g(mCoopTagLock);
-            mCoopTags.clear();
-            return false;
+                if (p.ghost && p.block) ghost = &p;
+            PlayerState g;
+            const bool ghostShown = ghost && timeAttackGhost(g);
+            for (Puppet& p : st->puppets)
+                if (p.block && p.shown && !(&p == ghost && ghostShown)) writeM34(*mMem, p.block + kBlockMtx, hiddenMtx()), p.shown = false;
+            std::vector<GuestChain::Call> calls;
+            st->drawMasks.clear();
+            if (ghost) placeGhost(*ghost, ghostShown ? &g : nullptr, calls);
+            {
+                std::lock_guard<std::mutex> lk(mCoopTagLock);
+                mCoopTags.clear();
+            }
+            if (calls.empty()) return false;
+            st->ghostChain = true;
+            st->frame.start(std::move(calls));
+            return st->frame.step(c, behavior);
         }
         // --- this player: last frame's final pose (every model's joints are done by now)
         const u32 body = modelOf(actor);
         float myPos[3] = {};
         if (body && mMem->isMapped(body + kModelBaseMtx, 0x30)) {
-            M34 base = readM34(*mMem, body + kModelBaseMtx);
-            // in a bubble the joints are measured from its centre, the place both sides draw the pose
-            // from (riding Yoshi, Mario's base is the saddle, off the centre)
-            float bubbleAt[3];
-            const bool inBubble = coopBubbleSelf(bubbleAt);
-            if (inBubble)
-                for (int i = 0; i < 3; i++) base.m[i][3] = bubbleAt[i];
-            const M34 inv = inverse(base);
-            PlayerState s;
-            s.tick = static_cast<u32>(mMmio.viFrames());
-            s.characterId = static_cast<u8>(qolValue(Qol::Character));
-            const u16 mode = mMem->read16(actor + kPlayerMode);
-            s.powerUpId = static_cast<u8>(mode);
-            mCoopPowerUp = mode;
-            const u32 mario = mMem->read32(actor + kMarioMario);
-            // in the air: Mario +0x0C without 0x40000000 (on the ground, what MarioAccess::isOnGround reads)
-            const bool inAir = mMem->isMapped(mario + 0x0C, 4) && !(mMem->read32(mario + 0x0C) & 0x40000000u);
-            s.actionFlags = static_cast<u8>((mode == kModeYoshi ? kCoopRidingYoshi : 0) | (inAir ? kCoopInAir : 0));
-            // spinning: Mario +0x0C bit 0x10000 (what MR::isPlayerSwingAction tests)
-            if (mMem->isMapped(mario + 0x0C, 4) && (mMem->read32(mario + 0x0C) & 0x10000u)) s.actionFlags |= kCoopSpinning;
-            s.faceVariant = mMem->read8(actor + kFaceVariantNo);
-            // his animation and its frame (XanimePlayer::getCurrentBckName, and its frame control)
-            {
-                const u32 mm = mMem->read32(actor + kActorModelManager);
-                const u32 xp = mMem->isMapped(mm + kMmXanime, 4) ? mMem->read32(mm + kMmXanime) : 0;
-                const u32 nameAt = xp && mMem->isMapped(xp + kXanimeBckName, 4) ? mMem->read32(xp + kXanimeBckName) : 0;
-                if (nameAt && mMem->isMapped(nameAt, 1)) {
-                    const std::string name = guest_string(*mMem, nameAt, 63);
-                    s.bckAnimHash = coopAnimHash(name);
-                    // spinning, ground-pounding (the others' dust; PvP pushes)
-                    if (name.find("Spin") != std::string::npos) s.actionFlags |= kCoopSpinning;
-                    if (name.rfind("HipDrop", 0) == 0) s.actionFlags |= kCoopGroundPound;
-                    if (st->animNames.size() < 4096) st->animNames.emplace(s.bckAnimHash, name);
-                    const u32 fc = mMem->read32(xp + kXanimeFrameCtrl);
-                    if (fc && mMem->isMapped(fc + kFrameCtrlFrame, 4)) s.bckFrame = mMem->read_f32(fc + kFrameCtrlFrame);
-                }
-            }
-            float q[4], t[3], sc[3];
-            decompose(base, q, t, sc);
-            for (int i = 0; i < 3; i++) s.pos[i] = myPos[i] = t[i];
-            if (inBubble) s.actionFlags |= kCoopBubble;  // (s.pos is its centre, from base)
-            for (int i = 0; i < 4; i++) s.rotQuat[i] = q[i];
-            s.scale = sc[1];
-            for (int i = 0; i < 3; i++) s.vel[i] = st->haveLast ? t[i] - st->lastPos[i] : 0.0f, st->lastPos[i] = t[i];
-            st->haveLast = true;
-            std::vector<std::pair<u32, std::string>> parts;
-            localParts(actor, parts);
             // Someone shows this player with a spare Mario: Mario's own models too (a costume and
             // Yoshi are posed from his skeleton, so it moves as they do), unless they are sent already.
             bool asked = false;
             for (const CoopRemote& r : coopNet->remotes()) asked |= r.info.present && r.info.id != coopNet->localId() && ((r.info.standIns >> coopNet->localId()) & 1);
-            bool haveBase = false;
-            for (const auto& pr : parts) haveBase |= pr.second == "Mario" || pr.second == "Luigi";
-            if (asked && !haveBase) {
-                if (const u32 b = modelOf(actor)) parts.push_back({b, st->luigi ? "Luigi" : "Mario"});
-                const u32 face = mMem->isMapped(actor + kFacePiece, 4) ? mMem->read32(actor + kFacePiece) : 0;
-                if (const u32 fm = modelOf(face)) parts.push_back({fm, st->luigi ? "LuigiFace" : "MarioFace"});
-                addHands(actor, parts);
-            }
             if (asked != st->sendingBase) log(asked ? "[coop] sending Mario's skeleton too (another player shows this one with a spare)" : "[coop] no longer sending Mario's skeleton");
             st->sendingBase = asked;
-            for (const auto& [model, archive] : parts) {
-                const int n = jointsOf(model);
-                const u32 anm = anmOf(model);
-                if (n <= 0 || n > kCoopMaxJoints || !anm || !mMem->isMapped(anm, n * 0x30u)) continue;
-                CoopPart part;
-                part.archive = archive;
-                // the face's expression and the hands' poses (which of their joints 1..n shows)
-                if (archive == "MarioFace" || archive == "LuigiFace") part.select = s.faceVariant;
-                else if (archive == "MarioHandL") part.select = mMem->read8(actor + kHandPoseL);
-                else if (archive == "MarioHandR") part.select = mMem->read8(actor + kHandPoseR);
-                else if (archive == "YoshiHandL" || archive == "YoshiHandR") {
-                    const u32 holder = mMem->isMapped(actor + kMarioYoshiHolder, 4) ? mMem->read32(actor + kMarioYoshiHolder) : 0;
-                    const u32 yoshi = holder && mMem->isMapped(holder, 4) ? mMem->read32(holder) : 0;
-                    const u32 set = yoshi && mMem->isMapped(yoshi + kYoshiHands, 4) ? mMem->read32(yoshi + kYoshiHands) : 0;
-                    const u32 ctl = set && mMem->isMapped(set + kYoshiHandCtlR, 4) ? mMem->read32(set + (archive == "YoshiHandL" ? kYoshiHandCtlL : kYoshiHandCtlR)) : 0;
-                    if (ctl && mMem->isMapped(ctl + kHandCtlPose, 1)) part.select = mMem->read8(ctl + kHandCtlPose);
-                }
-                // the shapes it hides now (Yoshi's eyes blink by hiding and showing shapes)
-                const std::vector<u32> shapes = shapesOf(mMem->read32(model + kModelData));
-                for (std::size_t k = 0; k < shapes.size() && k < 64; k++)
-                    if (mMem->read32(shapes[k] + kShapeFlags) & 1) part.hidden |= u64(1) << k;
-                {  // G2C_COOP_LOG=1 (testing): each part's hidden shapes, when they change
-                    static const bool trace = std::getenv("G2C_COOP_LOG") != nullptr;
-                    static std::map<std::string, u64> last;
-                    if (trace && (!last.count(archive) || last[archive] != part.hidden)) {
-                        last[archive] = part.hidden;
-                        char b[128];
-                        std::snprintf(b, sizeof b, "[coop] sending %s: %zu shapes, hidden %016llX", archive.c_str(), shapes.size(), static_cast<unsigned long long>(part.hidden));
-                        log(b);
-                    }
-                }
-                part.joints.reserve(n);
-                for (int i = 0; i < n; i++) part.joints.push_back(packJoint(mul(inv, readM34(*mMem, anm + i * 0x30))));
-                s.parts.push_back(std::move(part));
-            }
+            PlayerState s;
+            poseOf(actor, body, asked, s, myPos);
             // its sounds: the ones started since the last state, and the one-shot ones of the last
             // two states again (each is played once, by its tick)
             for (CoopSound& snd : st->pendingSounds) snd.tick = s.tick, st->recentSounds.push_back(snd);

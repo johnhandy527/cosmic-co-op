@@ -212,6 +212,7 @@ struct GuestRun {
     std::array<int, g2c::kQolCount> qol = g2c::LauncherSettings::defaultQol();  // Settings > Gameplay
     std::function<void(const fs::path&)> nandFileWritten;                       // see Machine::nandFileWritten (only with Backup on save)
     std::function<void(const fs::path&)> nandSaved;                             // every NAND file the game wrote (a profile's write-back)
+    fs::path timeAttackDir;                                                     // see Machine::timeAttackDir (the save's Time Attack records)
     std::shared_ptr<g2c::CoopNet> coopNet = std::make_shared<g2c::CoopNet>();  // online co-op: outlives each game run
 
     void start(const fs::path& gameData, const std::vector<fs::path>& patchRoots = {}, g2c::u32 frameMultiple = 1, float aspect = 4.0f / 3.0f,
@@ -232,6 +233,7 @@ struct GuestRun {
         machine->renderer().setFrameRateCap(frameRateCap);
         machine->renderer().setVariableRefresh(vrrHz);
         machine->setQol(qol);
+        machine->timeAttackDir = timeAttackDir;
         machine->nandFileWritten = [m = machine.get(), cb = nandFileWritten, saved = nandSaved](const fs::path& p) {
             if (saved) saved(p);
             if (cb && m->qolValue(g2c::Qol::BackupOnSave) == 0) cb(p);
@@ -1666,6 +1668,11 @@ static int runMain(int argc, char** argv) {
                 };
             }
             guest.qol = settings.qol;
+            // Time Attack's records and ghosts, per save: saves/time_attack/<profile id> (or classic<N>);
+            // none for a joined player's copy of the host's save (Time Attack is solo play only)
+            guest.timeAttackDir = m.kind == Mount::Kind::Profile && !m.profile.empty() ? savesDir / "time_attack" / m.profile
+                                  : m.kind == Mount::Kind::Classic                       ? savesDir / "time_attack" / ("classic" + std::to_string(settings.saveProfile))
+                                                                                         : fs::path();
             guest.vrrHz = vrrOn ? vrrMaxHz : aboveDisplay ? settings.frameRate : 0.0;
             guest.frameRateCap = std::getenv("G2C_SMOOTH_MULTIPLE") ? 0 : static_cast<g2c::u32>(settings.frameRate);  // (tests set the multiple themselves: no cap)
             guest.start(dir, roots, multiple, viewAspect(settings, ww, wh), settings.tiltStickOverride, settings.skipRideTutorials, nand,
@@ -2943,6 +2950,7 @@ static int runMain(int argc, char** argv) {
                 if (!blind) g2c::drawCoopTags(ImGui::GetBackgroundDrawList(), *guest.machine, *canvas, g0, g1);
                 g2c::drawCoopNotices(ImGui::GetBackgroundDrawList(), *guest.machine, g0, g1);
                 if (!blind) g2c::drawCoopRaceScoreboard(ImGui::GetBackgroundDrawList(), *guest.machine, *canvas, g0, g1);
+                g2c::drawTimeAttackHud(ImGui::GetBackgroundDrawList(), *guest.machine, g0, g1);
                 g2c::drawCoopPartyHud(ImGui::GetBackgroundDrawList(), *guest.machine, g0, g1);
                 {
                     const bool wasOpen = chatOpen;

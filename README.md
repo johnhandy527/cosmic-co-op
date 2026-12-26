@@ -69,6 +69,17 @@ Settings for the session (players, port, LAN play by IP address, your own room s
 
 ![Host and Join](docs/screenshots/host_page.jpg)
 
+## Time Attack
+
+A speedrun timer for solo play. Turn it on in Settings > Gameplay > Time Attack (it's off by default, and it's off while you host or join co-op).
+
+- The timer starts when you get control in a star's stage (after the galaxy's fly-in and the mission's opening) and stops the moment you grab the Power Star, Grand Star or Green Star. It counts game time, so it stops while the game is paused.
+- The time and your best for that star show at the top right. When you grab the star you see how far ahead (green) or behind (red) your best you were, and "New personal best!" when you beat it.
+- A death ends the attempt. Restarting the stage (from the pause menu, or after a death) starts a new one.
+- Your bests are kept for each save, in `saves/time_attack/<save>/records.txt` next to the app.
+- Ghost: with Settings > Gameplay > Time Attack ghost on (it is by default), your best run plays back beside you as a see-through Mario, in step with your timer. It can't touch you or anything in the stage. A ghost is saved with each new best (in `saves/time_attack/<save>/ghosts`).
+- Turning Time Attack on or off takes effect from the next stage you enter.
+
 ## Running your own room server
 
 Room codes go through a small room server. The default one is always on, so you don't need your own. If your group wants one, turn on "Run a room server on this PC" under Advanced, or put `coop_relay` on a Linux server. The Room Server folder in the release has a step-by-step guide.

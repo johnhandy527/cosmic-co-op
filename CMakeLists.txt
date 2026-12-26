@@ -123,7 +123,8 @@ FetchContent_GetProperties(zstd)
 if(NOT zstd_POPULATED)
     FetchContent_Populate(zstd)
 endif()
-file(GLOB G2C_ZSTD_SRCS "${zstd_SOURCE_DIR}/lib/common/*.c" "${zstd_SOURCE_DIR}/lib/decompress/*.c")
+# (compress too: Time Attack's ghosts, runtime/time_attack.cpp)
+file(GLOB G2C_ZSTD_SRCS "${zstd_SOURCE_DIR}/lib/common/*.c" "${zstd_SOURCE_DIR}/lib/compress/*.c" "${zstd_SOURCE_DIR}/lib/decompress/*.c")
 add_library(g2c_zstd STATIC ${G2C_ZSTD_SRCS})
 target_include_directories(g2c_zstd PUBLIC "${zstd_SOURCE_DIR}/lib")
 target_compile_definitions(g2c_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
@@ -184,6 +185,7 @@ add_library(g2c_runtime STATIC
     runtime/coop_bubble.cpp
     runtime/coop_party.cpp
     runtime/coop_world.cpp
+    runtime/time_attack.cpp
     runtime/character_looks.cpp
     runtime/character_yoshi.cpp
     runtime/yoshi_probe.cpp
@@ -208,7 +210,7 @@ add_library(g2c_runtime STATIC
     runtime/mmio.cpp
     runtime/symbols.cpp)
 target_include_directories(g2c_runtime PUBLIC runtime)
-target_link_libraries(g2c_runtime PUBLIC g2c_guest_cpu SDL3::SDL3-static g2c_enet)
+target_link_libraries(g2c_runtime PUBLIC g2c_guest_cpu SDL3::SDL3-static g2c_enet g2c_zstd)
 if(APPLE)
     include(cmake/metal.cmake)
 endif()

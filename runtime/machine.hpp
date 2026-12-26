@@ -339,6 +339,28 @@ public:
         std::lock_guard<std::mutex> g(mCoopPartyLock);
         return mCoopPartyView;
     }
+    // Time Attack (time_attack.cpp, Settings > Gameplay, solo play only): a timer for each star, the
+    // personal bests of this save profile, and the best run's ghost. Set by the frontend before boot:
+    // the folder this profile's records and ghosts go in (empty: none kept).
+    std::filesystem::path timeAttackDir;
+    struct TimeAttackView {
+        u8 phase = 0;            // 0 off (or not in a star's stage), 1 waiting for the start, 2 running, 3 the star grabbed, 4 died (the next try starts with the stage)
+        u32 frames = 0;          // the attempt's game time (60 a second; paused with the game)
+        u32 best = 0;            // this star's personal best before this attempt (0: none yet)
+        u32 result = 0;          // phase 3: the time the star was grabbed in ...
+        u32 beaten = 0;          // ... and the best it was measured against (0: none)
+        bool newBest = false;    // ... and whether it is the new personal best
+        bool ghost = false;      // a ghost of the best runs beside the player
+        std::string galaxy;      // the stage (its file name: "TropicalResortGalaxy") and mission
+        s32 scenario = 0;
+    };
+    TimeAttackView timeAttackView() {
+        std::lock_guard<std::mutex> g(mTimeAttackLock);
+        return mTimeAttackView;
+    }
+    // Time Attack is on (Settings > Gameplay) and this is solo play; and its ghost too.
+    bool timeAttackOn() const { return qolValue(Qol::TimeAttack) != 0 && !(coopNet && coopNet->active()); }
+    bool timeAttackGhostWanted() const { return timeAttackOn() && qolValue(Qol::TimeAttackGhost) != 0; }
     // the host's live choices from the player list: the mode (0 co-op, 1 Hide and Seek; -1 none) and the times in seconds (0: unchanged)
     std::atomic<int> coopPartyWant{-1}, coopPartyHideSet{0}, coopPartySeekSet{0};
     std::atomic<int> coopPartyMapSet{-1};  // the host's map pick from the player list: 0 Random, i + 1 the i-th (-1: none)
@@ -513,6 +535,18 @@ private:
     std::shared_ptr<struct CoopPartyState> mCoopParty;
     std::mutex mCoopPartyLock;
     CoopPartyView mCoopPartyView;
+    // Time Attack (time_attack.cpp). coop_players.cpp calls these from this player's Mario each frame of
+    // solo play: timeAttackWhere when it has read the stage and mission, timeAttackFrame with his pose as
+    // the co-op state would carry it (nullptr: none this frame), and timeAttackGhost for the pose of the
+    // best run's ghost at this point of the attempt (false: none to show).
+    void installTimeAttack();
+    void timeAttackWhere(const std::string& galaxy, s32 scenario);
+    void timeAttackFrame(u32 actor, const PlayerState* pose);
+    bool timeAttackGhost(PlayerState& out);
+    void timeAttackPublish();
+    std::shared_ptr<struct TimeAttackState> mTimeAttack;
+    std::mutex mTimeAttackLock;
+    TimeAttackView mTimeAttackView;
     std::atomic<bool> mBubblePopped{false};   // a teammate popped this player's bubble (their message)
     std::atomic<bool> mBubbleRestart{false};  // a teammate died for good: this player's bubble too
     // a shared-world event of this stage (coop_world.cpp): a bubble popped (the player's id), the

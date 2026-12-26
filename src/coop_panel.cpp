@@ -1097,4 +1097,67 @@ void releaseCoopTagIcons(GpuCanvas& canvas) {
     gTagIcons.clear();
 }
 
+// Time Attack's readout. Times are game frames (60 a second), shown as m:ss.cc.
+namespace {
+std::string timeAttackClock(u32 frames) {
+    const u32 cs = static_cast<u32>(static_cast<u64>(frames) * 100 / 60);
+    char b[24];
+    std::snprintf(b, sizeof b, "%u:%02u.%02u", cs / 6000, cs / 100 % 60, cs % 100);
+    return b;
+}
+}  // namespace
+
+void drawTimeAttackHud(ImDrawList* dl, Machine& machine, ImVec2 g0, ImVec2 g1) {
+    const Machine::TimeAttackView v = machine.timeAttackView();
+    static std::string shownFor;  // the attempt whose finish is on screen (its stage and time), and since when
+    static u64 finishSeen = 0;
+    if (v.phase == 0) return;
+    const float W = g1.x - g0.x, H = g1.y - g0.y;
+    const float ui = H / 456.0f;
+    ImFont* font = gFont ? gFont : ImGui::GetFont();
+    const u64 now = static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch() / std::chrono::milliseconds(1));
+    auto shadowed = [&](const std::string& text, float size, ImVec2 at, ImU32 col) {
+        dl->AddText(font, size, ImVec2(at.x + 1.5f * ui, at.y + 1.5f * ui), IM_COL32(0, 0, 0, 200), text.c_str());
+        dl->AddText(font, size, at, col, text.c_str());
+    };
+    // the box: the time, the best under it (and the ghost's mark)
+    const u32 shownFrames = v.phase == 3 ? v.result : v.frames;
+    const std::string time = v.phase == 1 ? timeAttackClock(0) : timeAttackClock(shownFrames);
+    const std::string best = std::string("Best ") + (v.best ? timeAttackClock(v.best) : std::string("--:--.--")) + (v.ghost ? "   Ghost" : "");
+    const float big = 26 * ui, small = 13 * ui, pad = 8 * ui;
+    const float w = std::max(font->CalcTextSizeA(big, 1e9f, 0, "00:00.00").x, font->CalcTextSizeA(small, 1e9f, 0, best.c_str()).x) + pad * 2;
+    const ImVec2 p0(g1.x - w - 10 * ui, g0.y + 10 * ui), p1(g1.x - 10 * ui, p0.y + big + small + pad * 2.5f);
+    dl->AddRectFilled(p0, p1, IM_COL32(10, 22, 60, 200), 10 * ui);
+    const ImU32 timeCol = v.phase == 1 ? kMuted : v.phase == 4 ? kBad : v.phase == 3 ? (v.newBest ? kGood : kBad) : kInk;
+    shadowed(time, big, ImVec2(p1.x - pad - font->CalcTextSizeA(big, 1e9f, 0, time.c_str()).x, p0.y + pad * 0.75f), timeCol);
+    shadowed(best, small, ImVec2(p1.x - pad - font->CalcTextSizeA(small, 1e9f, 0, best.c_str()).x, p0.y + pad + big), kMuted);
+    float y = p1.y + 6 * ui;
+    if (v.phase == 4) {  // died: the attempt is over, the stage's restart is the next one
+        const std::string t = "Restart to try again";
+        shadowed(t, small, ImVec2(p1.x - font->CalcTextSizeA(small, 1e9f, 0, t.c_str()).x, y), kBad);
+        return;
+    }
+    if (v.phase != 3) {
+        shownFor.clear();
+        return;
+    }
+    // the star grabbed: the split against the best (green ahead, red behind), and the news in the middle a while
+    if (v.beaten) {
+        const bool ahead = v.result < v.beaten;
+        const u32 d = ahead ? v.beaten - v.result : v.result - v.beaten;
+        const std::string split = (ahead ? "-" : "+") + timeAttackClock(d);
+        shadowed(split, small * 1.2f, ImVec2(p1.x - font->CalcTextSizeA(small * 1.2f, 1e9f, 0, split.c_str()).x, y), ahead ? kGood : d ? kBad : kInk);
+    }
+    const std::string key = v.galaxy + "#" + std::to_string(v.scenario) + "@" + std::to_string(v.result);
+    if (key != shownFor) shownFor = key, finishSeen = now;
+    if (now > finishSeen + 6000) return;
+    const char* star = starName(v.galaxy, v.scenario);
+    const std::string head = v.newBest ? "New personal best!" : "Star got";
+    const std::string sub = (star ? std::string(star) + ": " : std::string()) + timeAttackClock(v.result) + (v.beaten && v.newBest ? "  (was " + timeAttackClock(v.beaten) + ")" : "");
+    const float hs = 30 * ui, ss = 16 * ui;
+    const float hy = g0.y + H * 0.22f;
+    shadowed(head, hs, ImVec2(g0.x + (W - font->CalcTextSizeA(hs, 1e9f, 0, head.c_str()).x) * 0.5f, hy), v.newBest ? IM_COL32(255, 214, 40, 255) : kInk);
+    shadowed(sub, ss, ImVec2(g0.x + (W - font->CalcTextSizeA(ss, 1e9f, 0, sub.c_str()).x) * 0.5f, hy + hs + 4 * ui), kInk);
+}
+
 }  // namespace g2c
