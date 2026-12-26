@@ -25,9 +25,14 @@
 //     (u64); from version 2 the look it was played in (TimeAttackGhostLook): the character (u32),
 //     Toad's colour | Yoshi's colour << 8 (u32), and a mod character's mod folder and model archive
 //     (each its length, u32, and bytes; empty for the others). Version 1 (no look) plays as Mario.
+//     From version 3 the samples carry the power-up forms' own models too (ghostForm: Bee, Spring,
+//     Boo, Cloud and Rock bodies, a costume's coil and helmet, a princess's Boo, a Boo's crown), and
+//     the header lists them after the look: their count (u32), then each archive (its length, u32,
+//     and bytes). Older ghosts list none and show their plain body in those forms.
 //   - The ghost is shown by a co-op puppet made for it (coop_players.cpp: the puppet a remote player of
 //     the ghost's character gets, from the puppets' own copies, made as the stage loads, in solo play
-//     too while the ghost is on; Mario's when that character's copies aren't there), posed from the
+//     too while the ghost is on; Mario's when that character's copies aren't there; with the listed
+//     forms' models, as a remote player's in that form, from copies of their own), posed from the
 //     samples as a remote player's puppet is from their states, and see-through (clearIceModel, Ice's
 //     clear look). Puppets
 //     are parts models with no collision and no sensors: it touches nothing. Nothing of this goes on
@@ -46,6 +51,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -58,7 +64,8 @@ namespace fs = std::filesystem;
 
 constexpr u32 kGhostStep = 2;                    // a ghost sample every 2 frames (30 a second)
 constexpr u32 kGhostMaxFrames = 60 * 60 * 20;    // runs over 20 minutes keep their time but no ghost
-constexpr u32 kGhostVersion = 2, kRecordsVersion = 1;  // (ghost 2: its look in the header; 1 still read, as Mario)
+constexpr u32 kGhostVersion = 3, kRecordsVersion = 1;  // (ghost 2: its look in the header; 3: its power-up forms' models; 1 still read, as Mario)
+constexpr u32 kGhostMaxForms = 32, kGhostFormNameMax = 64;  // (ghost 3: the forms' archives listed in its header)
 constexpr u32 kMsgAutoRushBegin = 0x93;          // PowerStar::receiveOtherMsg: Mario touched the star
 constexpr u32 kPowerStarId = 0x90;               // PowerStar: its id (s32)
 constexpr u32 kMarioLife = 0x6B0, kMarioDeathCount = 0x6B4;  // MarioActor: health, frames to a death under way
@@ -77,17 +84,32 @@ bool timedStage(const std::string& galaxy, s32 scenario) {
     return galaxy.rfind("WorldMap", 0) != 0 && galaxy.find("FaceShip") == std::string::npos && galaxy != "FileSelect";
 }
 
+// A power-up form's own model, as a state carries it (coop_players.cpp localParts, character_looks.cpp
+// coopExtraParts): Mario's or Luigi's whole-body Bee, Spring, Boo, Cloud and Rock models (a costume's
+// Spring coil and Rock helmet are HopperMario / RockMario with only those shapes shown), a princess's
+// Boo (the Boo enemy, Teresa) and the crown or face a costume's Boo wears (booCrownOf).
+bool ghostForm(const std::string& a) {
+    for (int mode : {4, 5, 6, 12, 13})
+        for (bool luigi : {false, true})
+            if (const char* f = coopPowerBodyArchive(mode, luigi); f && a == f) return true;
+    if (a == "Teresa") return true;
+    for (int c = 0; c < static_cast<int>(Character::Count); c++)
+        if (const char* crown = booCrownOf(static_cast<Character>(c)); crown && a == crown) return true;
+    return false;
+}
+
 // The models of a state a ghost keeps: Mario's (or Luigi's) skeleton (what a Mario ghost shows, the
-// look's fallback), the Yoshi he rides, the stage's ride (a Star Ball, a Fluzzard), and the character's
-// own model (its costume, the mods one, its fire outfit), which its puppet has; a power-up's own body
-// model or the co-op bubble are left out (no puppet of the ghost's has them).
+// look's fallback), the Yoshi he rides, the stage's ride (a Star Ball, a Fluzzard), the character's
+// own model (its costume, the mods one, its fire outfit), which its puppet has, and from ghost version 3
+// the power-up forms' own models (ghostForm: the puppet gets those the run showed); the co-op bubble is
+// left out.
 bool ghostPart(const std::string& a, int character) {
     static const char* const kParts[] = {"Mario", "Luigi", "MarioFace", "LuigiFace", "MarioHandL", "MarioHandR", "Yoshi", "YoshiHandL", "YoshiHandR", "Tamakoro", "GliBird"};
     if (std::any_of(std::begin(kParts), std::end(kParts), [&](const char* p) { return a == p; })) return true;
     const CharacterInfo& info = characterInfo(character);
     for (const char* p : {info.costume, info.modCostume, info.modFire})
         if (p && a == p) return true;
-    return false;
+    return ghostForm(a);
 }
 
 void put32(std::string& out, u32 v) {
@@ -125,6 +147,20 @@ bool readGhostHeader(const std::string& file, GhostHeader& h) {
             at += 4;
             if (n > 256 || file.size() < at + n) return false;
             text->assign(file, at, n);
+            at += n;
+        }
+    }
+    if (h.version >= 3) {  // the forms' models: their count (u32), then each archive's name (its length, u32, and bytes)
+        if (file.size() < at + 4) return false;
+        const u32 count = get32(file, at);
+        at += 4;
+        if (count > kGhostMaxForms) return false;
+        for (u32 k = 0; k < count; k++) {
+            if (file.size() < at + 4) return false;
+            const u32 n = get32(file, at);
+            at += 4;
+            if (n == 0 || n > kGhostFormNameMax || file.size() < at + n) return false;
+            h.look.forms.emplace_back(file, at, n);
             at += n;
         }
     }
@@ -232,6 +268,7 @@ struct TimeAttackState {
     std::vector<std::vector<u8>> samples;  // its ghost samples, every kGhostStep frames
     bool recording = false;                // ... taken from its first frame (no pose then: no ghost of it)
     std::map<int, u32> lookSamples;        // ... the character each was played as (the ghost keeps the most played one)
+    std::set<std::string> forms;           // ... the power-up forms' own models they show (ghostForm)
     s32 touchedStar = 0;                   // the star Mario last touched, and when (VI frame)
     u64 touchedVi = 0;
     u32 best = 0;                          // the best for this mission's star before this attempt (0: none)
@@ -259,7 +296,7 @@ void Machine::installTimeAttack() {
     hook("__ct__9GameSceneFv", [ta, publish](CpuContext&) {
         ta->starterMade = ta->starterDone = false, ta->introVi = 0;
         ta->phase = kWaiting, ta->whereKnown = false, ta->galaxy.clear(), ta->scenario = 0;
-        ta->frames = 0, ta->samples.clear(), ta->lookSamples.clear(), ta->recording = false, ta->touchedStar = 0, ta->touchedVi = 0, ta->best = ta->result = ta->beaten = 0, ta->newBest = false;
+        ta->frames = 0, ta->samples.clear(), ta->lookSamples.clear(), ta->forms.clear(), ta->recording = false, ta->touchedStar = 0, ta->touchedVi = 0, ta->best = ta->result = ta->beaten = 0, ta->newBest = false;
         ta->ghost.clear(), ta->ghostLoaded = false, ta->ghostFrames = 0, ta->decodedAt[0] = ta->decodedAt[1] = ~std::size_t(0);
         publish();
         return false;
@@ -319,6 +356,9 @@ void Machine::installTimeAttack() {
                     if (isCustomCharacter(character) && characterInfo(character).costume)
                         mod = customCharacterFolder(character).filename().string().substr(0, 256), model = std::string(characterInfo(character).costume).substr(0, 256);
                     for (const std::string* text : {&mod, &model}) put32(file, static_cast<u32>(text->size())), file += *text;
+                    // (version 3) the forms' models the samples show, for the puppet to build as the stage loads
+                    put32(file, static_cast<u32>(ta->forms.size()));
+                    for (const std::string& f : ta->forms) put32(file, static_cast<u32>(f.size())), file += f;
                     file.append(packed.data(), n);
                     const fs::path path = ghostPath(timeAttackDir, ta->galaxy, ta->scenario, star);
                     if (writeWhole(path, file)) log("[time attack] ghost kept: " + path.filename().string() + ", " + std::to_string(file.size() / 1024) + " KB");
@@ -387,7 +427,7 @@ bool Machine::timeAttackGhostLook(const std::string& galaxy, s32 scenario, TimeA
     if (!timeAttackBestOf(galaxy, scenario, star)) return false;
     // (the header only: the samples are read by timeAttackWhere, once the attempt's stage is known)
     std::ifstream f(ghostPath(timeAttackDir, galaxy, scenario, star), std::ios::binary);
-    std::string head(sizeof kGhostMagic + 6 * 4 + 8 + 2 * (4 + 256), '\0');
+    std::string head(sizeof kGhostMagic + 6 * 4 + 8 + 2 * (4 + 256) + 4 + kGhostMaxForms * (4 + kGhostFormNameMax), '\0');
     f.read(head.data(), static_cast<std::streamsize>(head.size()));
     head.resize(static_cast<std::size_t>(std::max<std::streamsize>(f.gcount(), 0)));
     GhostHeader h;
@@ -418,7 +458,7 @@ void Machine::timeAttackWhere(const std::string& galaxy, s32 scenario) {
     }
     ta->ghostStep = h.step, ta->ghostFrames = h.frames, ta->ghostLoaded = !ta->ghost.empty();
     log("[time attack] ghost of " + galaxy + " " + std::to_string(scenario) + ": " + std::to_string(h.count) + " samples (version " + std::to_string(h.version) + ", character " +
-        std::to_string(h.look.character) + (h.look.model.empty() ? "" : ", mod " + h.look.mod + " model " + h.look.model) + ")");
+        std::to_string(h.look.character) + (h.look.model.empty() ? "" : ", mod " + h.look.mod + " model " + h.look.model) + (h.look.forms.empty() ? "" : ", " + std::to_string(h.look.forms.size()) + " form model(s)") + ")");
 }
 
 void Machine::timeAttackFrame(u32 actor, const PlayerState* pose) {
@@ -435,7 +475,7 @@ void Machine::timeAttackFrame(u32 actor, const PlayerState* pose) {
             const bool flyIn = ta->starterMade && !ta->starterDone && !(ta->introVi && vi > ta->introVi + 30);
             const bool demo = mDemoDirector && vi <= mDemoDirVi + 2 && mMem->isMapped(mDemoDirector + kDemoActive, 1) && mMem->read8(mDemoDirector + kDemoActive) != 0;
             if (!flyIn && vi > ta->introVi + 2 && !demo && !dead) {
-                ta->phase = kRunning, ta->frames = 0, ta->samples.clear(), ta->lookSamples.clear(), ta->recording = pose != nullptr;
+                ta->phase = kRunning, ta->frames = 0, ta->samples.clear(), ta->lookSamples.clear(), ta->forms.clear(), ta->recording = pose != nullptr;
                 log("[time attack] " + ta->galaxy + " " + std::to_string(ta->scenario) + ": go");
             }
         }
@@ -449,6 +489,9 @@ void Machine::timeAttackFrame(u32 actor, const PlayerState* pose) {
                     PlayerState s = *pose;
                     s.playerId = 0, s.tick = ta->frames, s.sounds.clear();
                     std::erase_if(s.parts, [&](const CoopPart& p) { return !ghostPart(p.archive, pose->characterId); });
+                    // (the forms the sample carries: encodeState keeps the first kCoopMaxParts)
+                    for (std::size_t k = 0; k < s.parts.size() && k < kCoopMaxParts; k++)
+                        if (ghostForm(s.parts[k].archive) && s.parts[k].archive.size() <= kGhostFormNameMax && ta->forms.size() < kGhostMaxForms) ta->forms.insert(s.parts[k].archive);
                     ta->samples.push_back(CoopNet::encodeState(s));
                     ta->lookSamples[pose->characterId]++;
                 } else {

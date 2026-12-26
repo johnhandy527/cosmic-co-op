@@ -361,6 +361,9 @@ public:
         int character = 0;
         u8 toadColour = 0, yoshiColour = 0;
         std::string mod, model;
+        // (ghost version 3) the power-up forms' own models the run showed (BeeMario, TeresaLuigi, a
+        // princess's Boo and crown...): the ghost's puppet gets them; empty in older ghosts
+        std::vector<std::string> forms;
     };
     TimeAttackView timeAttackView() {
         std::lock_guard<std::mutex> g(mTimeAttackLock);

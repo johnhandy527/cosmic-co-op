@@ -171,6 +171,10 @@ inline const char* const kCoopBooArchives[] = {"TeresaMario", "TeresaLuigi"};
 // model of their own: made mid-stage beside the puppet's own one, a second actor of that model data
 // wasn't drawn)
 inline const char* const kCoopSlotArchives[] = {"Mario", "Luigi", "TeresaMario", "TeresaLuigi", "Teresa", "RockMario", "RockLuigi", "Kinopio", "ScoreAttackMan"};
+// ... and the whole-body power-up models only Time Attack's ghost gets a copy of (Coop<name>, as
+// kCoopBodyArchives): it is made see-through, so it can't share the player's own Bee or Cloud model data.
+// (Co-op's puppets keep the disc's: they aren't painted or made see-through.)
+inline const char* const kCoopGhostArchives[] = {"BeeMario", "BeeLuigi", "CloudMario", "CloudLuigi"};
 inline constexpr const char* kCoopBubbleArchive = "WaterBullet";
 // ... in a character's colour (coop_yoshi_patch.cpp tints a copy for each: Mario red, Luigi green...)
 inline std::string coopBubbleArchive(int character) { return "CoopWaterBullet" + std::to_string(character); }

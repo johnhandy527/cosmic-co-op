@@ -312,6 +312,8 @@ bool ensureCoopYoshis(const fs::path& gameData, const fs::path& patchRoot, std::
             all = fs::is_regular_file(dir / (coopYoshiHandArchive(false, k) + ".arc"), ec) && fs::is_regular_file(dir / (coopYoshiHandArchive(true, k) + ".arc"), ec);
         for (const char* b : kCoopBodyArchives)
             if (all && fs::is_regular_file(objects / (std::string(b) + ".arc"), ec)) all = fs::is_regular_file(dir / (coopBodyArchive(b) + ".arc"), ec);
+        for (const char* b : kCoopGhostArchives)
+            if (all && fs::is_regular_file(objects / (std::string(b) + ".arc"), ec)) all = fs::is_regular_file(dir / (coopBodyArchive(b) + ".arc"), ec);
         for (const char* b : kCoopSlotArchives)
             for (int k = 0; k < kCoopCostumeSlots && all; k++)
                 if (fs::is_regular_file(objects / (std::string(b) + ".arc"), ec)) all = fs::is_regular_file(dir / (coopCostumeArchive(b, k) + ".arc"), ec);
@@ -357,8 +359,11 @@ bool ensureCoopYoshis(const fs::path& gameData, const fs::path& patchRoot, std::
         }
     }
     // Mario's and Luigi's models for puppets: each archive's model renamed (and its other files), so
-    // a puppet never shares model data with the player's own Mario or Luigi
-    for (const char* b : kCoopBodyArchives) {
+    // a puppet never shares model data with the player's own Mario or Luigi (and the Bee and Cloud
+    // bodies for Time Attack's ghost)
+    std::vector<const char*> bodies(std::begin(kCoopBodyArchives), std::end(kCoopBodyArchives));
+    bodies.insert(bodies.end(), std::begin(kCoopGhostArchives), std::end(kCoopGhostArchives));
+    for (const char* b : bodies) {
         std::string sha;
         const auto files = rootFiles(objects / (std::string(b) + ".arc"), sha);
         const auto model = files.find(std::string(b) + ".bdl");
@@ -419,7 +424,8 @@ bool ensureCoopCostumes(const std::vector<fs::path>& modRoots, const fs::path& p
     std::vector<std::string> names;
     for (int k = 0; k < static_cast<int>(Character::Count); k++) {
         const CharacterInfo& ch = characterInfo(k);
-        for (const char* n : {ch.fromMods ? ch.costume : nullptr, ch.modCostume, ch.modFire})
+        // (and the crown its Boo wears, booCrownOf: a copy per slot for Time Attack's see-through ghost)
+        for (const char* n : {ch.fromMods ? ch.costume : nullptr, ch.modCostume, ch.modFire, booCrownOf(static_cast<Character>(k))})
             if (n && std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
     }
     std::error_code ec;
