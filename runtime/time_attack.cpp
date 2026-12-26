@@ -28,7 +28,14 @@
 //     From version 3 the samples carry the power-up forms' own models too (ghostForm: Bee, Spring,
 //     Boo, Cloud and Rock bodies, a costume's coil and helmet, a princess's Boo, a Boo's crown), and
 //     the header lists them after the look: their count (u32), then each archive (its length, u32,
-//     and bytes). Older ghosts list none and show their plain body in those forms.
+//     and bytes). Older ghosts list none and show their plain body in those forms. The list also names
+//     the forms' accessories the run showed (BeeMarioWing, CloudMarioCap, CloudLuigiCap: coop_net.hpp
+//     kCoopAccessoryArchives), which aren't in the samples: the ghost builds them and poses and animates
+//     them from the form and pose as a remote player's (coop_players.cpp poseAccessories). A reader
+//     from before them takes those names for forms with no copy and skips them (with copies there it
+//     never poses them: no state names them), so the version stays 3;
+//     a ghost saved before them shows the accessories of the Bee and Cloud bodies it lists (a costume's
+//     Bee or Cloud, which lists no body, none).
 //   - The ghost is shown by a co-op puppet made for it (coop_players.cpp: the puppet a remote player of
 //     the ghost's character gets, from the puppets' own copies, made as the stage loads, in solo play
 //     too while the ghost is on; Mario's when that character's copies aren't there; with the listed
@@ -110,6 +117,16 @@ bool ghostPart(const std::string& a, int character) {
     for (const char* p : {info.costume, info.modCostume, info.modFire})
         if (p && a == p) return true;
     return ghostForm(a);
+}
+
+// Luigi's skeleton in a pose (his Cloud cap is his own): his models, or a costume character played on Luigi
+bool luigiPose(const PlayerState& s) {
+    bool mario = false;
+    for (const CoopPart& p : s.parts) {
+        if (p.archive == "Luigi" || p.archive == "LuigiFace" || p.archive == "BeeLuigi" || p.archive == "CloudLuigi" || p.archive == "HopperLuigi" || p.archive == "RockLuigi") return true;
+        mario = mario || p.archive == "Mario" || p.archive == "BeeMario" || p.archive == "CloudMario" || p.archive == "HopperMario" || p.archive == "RockMario";
+    }
+    return !mario && characterInfo(s.characterId).luigiBase;
 }
 
 void put32(std::string& out, u32 v) {
@@ -492,6 +509,9 @@ void Machine::timeAttackFrame(u32 actor, const PlayerState* pose) {
                     // (the forms the sample carries: encodeState keeps the first kCoopMaxParts)
                     for (std::size_t k = 0; k < s.parts.size() && k < kCoopMaxParts; k++)
                         if (ghostForm(s.parts[k].archive) && s.parts[k].archive.size() <= kGhostFormNameMax && ta->forms.size() < kGhostMaxForms) ta->forms.insert(s.parts[k].archive);
+                    // (and the accessory of the form it is in, Bee's wings or Cloud's cap: listed for the
+                    // ghost to build, never in the samples; it is derived from the form and pose as it plays)
+                    if (const char* acc = coopAccessoryArchive(pose->powerUpId, luigiPose(*pose)); acc && ta->forms.size() < kGhostMaxForms) ta->forms.insert(acc);
                     ta->samples.push_back(CoopNet::encodeState(s));
                     ta->lookSamples[pose->characterId]++;
                 } else {

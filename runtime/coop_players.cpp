@@ -11,6 +11,9 @@
 //     joints are set from the other player's, two frames behind and interpolated.
 //   - A name tag above each one: where their head is on screen (MR::calcScreenPosition), drawn by
 //     the frontend.
+//   - A form's accessories, Bee's wings and Cloud's cap (models the game hangs on Mario's skeleton,
+//     not sent), are derived from the state: its player mode and the body's posed joints
+//     (poseAccessories), the wings' animation from the pose.
 // Models can only be made while a stage loads (the game sizes its draw lists then), so spare
 // puppets are made with it too: Mario's body and face, out of sight. A player with no puppet of
 // their own here (they joined, or changed character, while the stage was under way) is shown by a
@@ -102,7 +105,13 @@ constexpr int kLateParts = 16;  // (MEM2 is 128 MiB: room for a costume or two a
 // for the calls that start them.
 constexpr u32 kBlockMtx = 0x00, kBlockHead = 0x30, kBlockScreen = 0x40, kBlockShadowPos = 0x50, kBlockShadowDir = 0x60;
 constexpr u32 kBlockSoundPos = 0x70, kBlockZero = 0x7C, kBlockSoundIds = 0x88, kBlockSoundSlots = 16;
-constexpr u32 kBlockSize = kBlockSoundIds + kBlockSoundSlots * 4;
+// ... and the names of its Bee wings' animations (kWingAnims, 0x10 each), for the calls that start them
+constexpr u32 kBlockAnimNames = kBlockSoundIds + kBlockSoundSlots * 4, kBlockAnimName = 0x10;
+// The Bee wings' animations (MarioActor::updateBeeWingAnimation): on the ground, flying (A held, rising),
+// in the air with flight left, falling
+constexpr const char* kWingAnims[] = {"Wait", "Fly", "FlyWait", "FlyFall"};
+constexpr int kWingWait = 0, kWingFly = 1, kWingFlyWait = 2, kWingFlyFall = 3;
+constexpr u32 kBlockSize = kBlockAnimNames + 4 * kBlockAnimName;
 // A chain argument that stands for an address in the block the chain allocates (filled in once it is).
 constexpr u32 blockArg(u32 offset) { return 0xFFFFFD00u | offset; }
 // The name MR::initShadowVolumeSphere gives the shadow it makes (a string in the game's data).
@@ -262,6 +271,28 @@ M34 unpackJoint(const CoopJoint& j) {
     return compose(q, t, s);
 }
 
+// A form's accessory on a puppet (coop_net.hpp kCoopAccessoryArchives): Bee's wings on the back, Cloud's cap
+// on the head
+enum Accessory : int { kAccNone = 0, kAccWing = 1, kAccCap = 2 };
+// Where an accessory hangs on a model: its joint, and the accessory's place relative to that joint
+// (identity on Mario's skeleton, the game's own joint; a costume's equivalent joint retargeted)
+// A model's joints at rest (readRest): their names, and their poses relative to the model
+struct RestSkeleton {
+    std::vector<std::string> names;
+    std::vector<M34> rest;
+    int find(const char* name) const {
+        for (std::size_t i = 0; i < names.size(); i++)
+            if (names[i] == name) return static_cast<int>(i);
+        return -1;
+    }
+};
+
+struct Hang {
+    int joint = -1;
+    bool exact = false;  // Mario's (or Luigi's) skeleton: the joint the game hangs it from
+    M34 off{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+};
+
 struct PuppetPart {
     std::string archive;
     u32 actor = 0, model = 0;
@@ -281,14 +312,28 @@ struct PuppetPart {
     bool undressed = false;  // a face or hand with no Mario or Luigi body to take its textures from: never drawn
     int accessoryJoint = -1;   // a Boo accessory's copy: its joint, moved out by BooAccessory::puppetForward
     float accessoryForward = 0;
+    // A form's accessory (Bee's wings, Cloud's cap: kCoopAccessoryArchives), never sent: posed each frame
+    // from the joint of the puppet's body it hangs from (poseAccessories), its own joints as its own
+    // animation leaves them (the wings' Wait / Fly / FlyWait / FlyFall, derived from the pose)
+    int accessory = kAccNone;
+    M34 attach{};              // ... where it hangs this frame, relative to the base matrix
+    int wingAnim = -1, wingWant = -1, wingWantFrames = 0;  // ... the wings' animation playing, and the one wanted
+    u16 anims = 0;             // ... the animations its archive has: bit (animation * 3 + 0 BCK, 1 BVA, 2 BTK)
+    // A body or costume: where each accessory hangs on it ([kAccWing - 1] the back, [kAccCap - 1] the head)
+    Hang hang[2];
 };
 
 // A puppet's models: those a player sends (kCoopMaxParts), and the ones added here, never sent (the
 // water bubble a player in a co-op bubble floats in)
-constexpr std::size_t kPuppetMaxParts = kCoopMaxParts + 2;
+// and a form's accessory (Bee's wings, Cloud's cap), never sent either
+constexpr std::size_t kPuppetMaxParts = kCoopMaxParts + 3;
 // Time Attack's ghost (solo play, the one puppet then) takes more: its character's models, the Yoshi it
 // may ride, the stage's ride, and the power-up forms' own models its run showed (Bee, Boo, Spring...)
-constexpr std::size_t kGhostMaxParts = kPuppetMaxParts + 6;
+// and their accessories
+constexpr std::size_t kGhostMaxParts = kPuppetMaxParts + 8;
+// Draw room (DrawBufferGroup::init) for the accessories' copies in a session: one model data each per
+// slot that uses it
+constexpr u32 kAccessoryDrawRoom = 8;
 
 // Mario's or Luigi's own models (what a ghost's samples always carry: Mario's skeleton)
 bool isBaseArchive(const std::string& a) {
@@ -415,6 +460,9 @@ struct CoopState {
     u32 requestLoader = 0, requestsBefore = 0;
     bool requestsMarked = false;
     std::vector<Puppet> latePending;                 // puppets to make mid-stage, from the next frame
+    std::vector<std::pair<std::size_t, PuppetPart>> lateExtras;  // models to add to a puppet mid-stage (a form's accessory)
+    RestSkeleton marioRest;   // this player's Mario's skeleton at rest (a costume's accessories are placed from it)
+    u32 marioRestModel = 0;
     bool selfAsked = false;                          // this player's bubble's screen position asked
     std::vector<std::pair<u8, u32>> mapAsked;        // the World Map: (player, its galaxy's slot) asked, after the bubble
 };
@@ -479,6 +527,158 @@ M34 hiddenMtx() {
     for (int i = 0; i < 3; i++) m.m[i][i] = 0.001f;
     m.m[1][3] = -1.0e6f;
     return m;
+}
+
+// A matrix's columns made unit length (FixedPosition's normalised scale: Bee's wings on Spine2)
+M34 unitColumns(M34 a) {
+    for (int j = 0; j < 3; j++) {
+        const float l = std::sqrt(a.m[0][j] * a.m[0][j] + a.m[1][j] * a.m[1][j] + a.m[2][j] * a.m[2][j]);
+        for (int i = 0; i < 3; i++) a.m[i][j] = l > 1e-6f ? a.m[i][j] / l : (i == j ? 1.0f : 0.0f);
+    }
+    return a;
+}
+
+// ... and made orthonormal from its Y and Z (CloudMarioHat::calcAndSetBaseMtx: X = Y x Z on CapPosition)
+M34 frameFromYZ(M34 a) {
+    float y[3], z[3], x[3];
+    for (int i = 0; i < 3; i++) y[i] = a.m[i][1], z[i] = a.m[i][2];
+    auto norm = [](float* v) {
+        const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (l < 1e-6f) return false;
+        for (int i = 0; i < 3; i++) v[i] /= l;
+        return true;
+    };
+    if (!norm(y) || !norm(z)) return unitColumns(a);
+    x[0] = y[1] * z[2] - y[2] * z[1], x[1] = y[2] * z[0] - y[0] * z[2], x[2] = y[0] * z[1] - y[1] * z[0];
+    if (!norm(x)) return unitColumns(a);
+    z[0] = x[1] * y[2] - x[2] * y[1], z[1] = x[2] * y[0] - x[0] * y[2], z[2] = x[0] * y[1] - x[1] * y[0];
+    for (int i = 0; i < 3; i++) a.m[i][0] = x[i], a.m[i][1] = y[i], a.m[i][2] = z[i];
+    return a;
+}
+
+// A J3D rest pose: scale, then rotation X, Y, Z (s16 angles), then translation (as character_looks.cpp)
+M34 jointRest(const float sc[3], const s16 rot[3], const float tr[3]) {
+    const float k = 3.14159265f / 32768.0f;
+    const float sx = std::sin(rot[0] * k), cx = std::cos(rot[0] * k), sy = std::sin(rot[1] * k), cy = std::cos(rot[1] * k);
+    const float sz = std::sin(rot[2] * k), cz = std::cos(rot[2] * k);
+    M34 m;
+    m.m[0][0] = cy * cz, m.m[0][1] = sx * sy * cz - cx * sz, m.m[0][2] = cx * sy * cz + sx * sz;
+    m.m[1][0] = cy * sz, m.m[1][1] = sx * sy * sz + cx * cz, m.m[1][2] = cx * sy * sz - sx * cz;
+    m.m[2][0] = -sy, m.m[2][1] = sx * cy, m.m[2][2] = cx * cy;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) m.m[i][j] *= sc[j];
+        m.m[i][3] = tr[i];
+    }
+    return m;
+}
+
+// A model's joints: their names and rest poses relative to the model (J3DJoint's transform info, each
+// times its parent's). False if its data isn't what is expected.
+bool readRest(WiiMemory& mem, u32 model, RestSkeleton& sk) {
+    constexpr u32 kTree = 0x10, kTreeNodes = 0x18, kTreeNum = 0x1C, kTreeNames = 0x44;  // J3DModelData: J3DJointTree (inline)
+    constexpr u32 kChild = 0x0C, kYounger = 0x10, kNo = 0x14, kInfo = 0x18;           // J3DJoint
+    sk = {};
+    if (!model || !mem.isMapped(model + kModelData, 4)) return false;
+    const u32 tree = mem.read32(model + kModelData) + kTree;
+    if (!mem.isMapped(tree + kTreeNames, 4)) return false;
+    const u32 nodes = mem.read32(tree + kTreeNodes), nameTab = mem.read32(tree + kTreeNames);
+    const int n = mem.read16(tree + kTreeNum);
+    if (n <= 0 || n > 256 || !mem.isMapped(nodes, n * 4u) || !mem.isMapped(nameTab + kNameTabRes, 4)) return false;
+    const u32 res = mem.read32(nameTab + kNameTabRes);
+    std::vector<int> parent(n, -1);
+    std::vector<M34> local(n);
+    sk.names.assign(n, {});
+    for (int i = 0; i < n; i++) {
+        const u32 j = mem.read32(nodes + i * 4);
+        if (!mem.isMapped(j, kInfo + 0x20)) return false;
+        for (u32 ch = mem.read32(j + kChild), guard = 0; ch && guard < 256 && mem.isMapped(ch, 0x18); ch = mem.read32(ch + kYounger), guard++) {
+            const int k = mem.read16(ch + kNo);
+            if (k >= 0 && k < n) parent[k] = i;
+        }
+        float sc[3], tr[3];
+        s16 rot[3];
+        for (int k = 0; k < 3; k++) {
+            sc[k] = std::bit_cast<float>(mem.read32(j + kInfo + k * 4));
+            rot[k] = static_cast<s16>(mem.read16(j + kInfo + 0x0C + k * 2));
+            tr[k] = std::bit_cast<float>(mem.read32(j + kInfo + 0x14 + k * 4));
+        }
+        local[i] = jointRest(sc, rot, tr);
+        if (mem.isMapped(res + 4 + i * 4, 4)) {
+            const u32 at = res + mem.read16(res + 4 + i * 4 + 2);
+            for (u32 q = 0; q < 32 && mem.isMapped(at + q, 1); q++) {
+                const char ch = static_cast<char>(mem.read8(at + q));
+                if (!ch) break;
+                sk.names[i] += ch;
+            }
+        }
+    }
+    sk.rest.assign(n, M34{});
+    std::vector<int> done(n, 0);
+    for (int i = 0; i < n; i++) {
+        // (its chain from the root, then down it)
+        std::vector<int> chain;
+        for (int a = i, guard = 0; a >= 0 && !done[a] && guard < 256; a = parent[a], guard++) chain.push_back(a);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            const int a = *it;
+            sk.rest[a] = parent[a] >= 0 ? mul(sk.rest[parent[a]], local[a]) : local[a];
+            done[a] = 1;
+        }
+    }
+    return true;
+}
+
+// The rotation of a matrix, columns unit length, with a translation of its own
+M34 withTranslation(const M34& r, const M34& t) {
+    M34 m = unitColumns(r);
+    for (int i = 0; i < 3; i++) m.m[i][3] = t.m[i][3];
+    return m;
+}
+
+// Mario's (or Luigi's) skeleton: a model whose joints are his (his body, or a whole-body form's)
+bool isMarioSkeleton(const std::string& a) { return a == "Mario" || a == "Luigi" || isPowerBody(a); }
+
+// Luigi's skeleton (his Cloud cap is his own): his models, or a costume character played on Luigi
+bool luigiSkeleton(const std::vector<std::string>& archives, int character) {
+    bool mario = false;
+    for (const std::string& a : archives) {
+        if (a == "Luigi" || a == "LuigiFace" || (isPowerBody(a) && a.find("Luigi") != std::string::npos)) return true;
+        mario = mario || isMarioSkeleton(a);
+    }
+    return !mario && characterInfo(character).luigiBase;
+}
+
+// Where Bee's wings and Cloud's cap hang on a puppet's model: on Mario's skeleton the joints the game
+// uses (Spine2: MarioActor::updateRealMtx's matrix the wings' MarioParts follows; CapPosition:
+// CloudMarioHat::calcAndSetBaseMtx); on a costume the equivalent joint by name (its back, its head),
+// the accessory turned from Mario's joint's rest pose to the costume joint's, so it sits on the costume
+// as on Mario whatever way the costume's joints point. None found: no accessory on it.
+void findHangs(const RestSkeleton& sk, const std::string& archive, const RestSkeleton& mario, Hang hang[2]) {
+    hang[0] = hang[1] = Hang{};
+    if (isMarioSkeleton(archive)) {
+        hang[0].joint = sk.find("Spine2"), hang[1].joint = sk.find("CapPosition");
+        hang[0].exact = hang[1].exact = true;
+        return;
+    }
+    if (mario.names.empty()) return;
+    // (costume joint, the Mario joint it stands for); the accessory's own Mario joint
+    static const std::pair<const char*, const char*> kBack[] = {{"Spine2", "Spine2"}, {"Chest", "Spine2"}, {"chest", "Spine2"}, {"Spine1", "Spine1"},
+                                                                {"Spine", "Spine1"},  {"spine", "Spine1"}, {"body", "Spine1"},  {"Body", "Spine1"}};
+    static const std::pair<const char*, const char*> kHead[] = {{"CapPosition", "CapPosition"}, {"Head", "Head"}, {"head", "Head"}};
+    for (int k = 0; k < 2; k++) {
+        const int attach = mario.find(k == 0 ? "Spine2" : "CapPosition");
+        if (attach < 0) continue;
+        for (const auto& [cn, mn] : k == 0 ? std::vector<std::pair<const char*, const char*>>(std::begin(kBack), std::end(kBack))
+                                           : std::vector<std::pair<const char*, const char*>>(std::begin(kHead), std::end(kHead))) {
+            const int cj = sk.find(cn), mj = mario.find(mn);
+            if (cj < 0 || mj < 0) continue;
+            // the costume joint taken as Mario's anchor joint (its rest turn, at the costume joint), then
+            // on to the accessory's joint as Mario has it from there
+            const M34 anchor = withTranslation(mario.rest[mj], sk.rest[cj]);
+            hang[k].joint = cj;
+            hang[k].off = mul(mul(inverse(sk.rest[cj]), anchor), mul(inverse(mario.rest[mj]), mario.rest[attach]));
+            break;
+        }
+    }
 }
 
 }  // namespace
@@ -677,7 +877,7 @@ void Machine::installCoop() {
     });
     hook("init__15DrawBufferGroupFl", [this](CpuContext& c) {
         // (Time Attack's ghost is a puppet too: in solo play its models alone, up to kGhostMaxParts)
-        if (coopNet->active()) c.gpr[4] += 16;
+        if (coopNet->active()) c.gpr[4] += 16 + kAccessoryDrawRoom;
         else if (timeAttackGhostWanted()) c.gpr[4] += 16 + static_cast<u32>(kGhostMaxParts - kPuppetMaxParts);
         return false;
     });
@@ -778,7 +978,8 @@ void Machine::installCoop() {
         mCoopViewSet = false;  // (its view: once it draws)
         mCoopInStage = false;
         st->roomMade = false, st->late = st->lateStart = false, st->allocAt = 0, st->heapGddr = 0, st->drawHolder = st->execHolder = 0;
-        st->lateMade = 0, st->fileCache = 0, st->lateUntil.fill(0), st->lateTried.clear(), st->lateConnect.clear(), st->latePending.clear();
+        st->lateMade = 0, st->fileCache = 0, st->lateUntil.fill(0), st->lateTried.clear(), st->lateConnect.clear(), st->latePending.clear(), st->lateExtras.clear();
+        st->marioRest = {}, st->marioRestModel = 0;
         st->actor = 0, st->built = false, st->probing = false, st->rides.clear();
         st->galaxy.clear(), st->scenario = 0;  // (the next frame's chain reads the new stage's)
         st->puppets.clear(), st->jobs.clear(), st->job = 0;
@@ -1029,6 +1230,33 @@ void Machine::installCoop() {
                 if (!acc || !info.costume || part.archive != info.costume) continue;
                 part.accessoryJoint = jointIndex(part.model, acc->joint), part.accessoryForward = acc->puppetForward;
             }
+        // Where a form's accessory hangs on it (a body or a costume: not a face, a hand, Yoshi, a ride,
+        // the bubble, a Boo or an accessory), and an accessory's own animations
+        if (part.model && !isCoopAccessory(part.archive)) {
+            const bool other = part.archive == "MarioFace" || part.archive == "LuigiFace" || part.archive == "MarioHandL" || part.archive == "MarioHandR" ||
+                               part.archive.rfind("Yoshi", 0) == 0 || part.archive == "Tamakoro" || part.archive == "GliBird" || part.archive == kCoopBubbleArchive ||
+                               part.archive.rfind("Teresa", 0) == 0 || (isBooExtra(part.archive) && part.file.size() > part.archive.size() + 4);
+            if (!other) {
+                // (a costume's: placed from this player's own Mario's rest skeleton, read once a scene)
+                if (!isMarioSkeleton(part.archive) && !st->marioRestModel) {
+                    const u32 mine = modelOf(st->actor);
+                    if (mine && readRest(*mMem, mine, st->marioRest)) st->marioRestModel = mine;
+                }
+                RestSkeleton sk;
+                if (readRest(*mMem, part.model, sk)) findHangs(sk, part.archive, st->marioRest, part.hang);
+            }
+        }
+        if (part.model && part.accessory != kAccNone) {
+            const std::string arc = "ObjectData/" + (part.file.empty() ? part.archive : part.file) + ".arc";
+            part.anims = 0;
+            if (part.accessory == kAccWing)
+                for (int a = 0; a < 4; a++)
+                    for (int k = 0; k < 3; k++)
+                        if (!discArchive(arc.c_str(), std::string(kWingAnims[a]) + (k == 0 ? ".bck" : k == 1 ? ".bva" : ".btk")).empty()) part.anims |= static_cast<u16>(1u << (a * 3 + k));
+            char m[96];
+            std::snprintf(m, sizeof m, " (animations %03X)", part.anims);
+            log("[coop]   a form's accessory" + std::string(part.accessory == kAccWing ? m : ""));
+        }
         // Mario's body: its own hands never show (his hands are their own models)
         if (part.model && (part.archive == "Mario" || part.archive == "Luigi"))
             for (const char* h : {"HandL0", "HandR0"})
@@ -1056,6 +1284,22 @@ void Machine::installCoop() {
         else if (discHasFile("ObjectData/" + coopBodyArchive(kCoopBubbleArchive) + ".arc")) part.file = coopBodyArchive(kCoopBubbleArchive);
         parts.push_back(std::move(part));
     };
+    // A form's accessory (Bee's wings, Cloud's cap) for the puppet of a player in that form, from its copy
+    // for their slot (kCoopAccessoryArchives: none on this disc, or not made, and the form shows without it)
+    auto addAccessory = [this](std::vector<PuppetPart>& parts, int mode, bool luigi, int slot) {
+        const char* acc = coopAccessoryArchive(mode, luigi);
+        if (!acc || std::any_of(parts.begin(), parts.end(), [&](const PuppetPart& q) { return q.archive == acc; })) return false;
+        PuppetPart part{acc};
+        part.file = coopCostumeArchive(acc, slot);
+        part.accessory = mode == 4 ? kAccWing : kAccCap;
+        if (!discHasFile("ObjectData/" + part.file + ".arc")) {
+            static std::set<std::string> told;
+            if (told.insert(part.file).second) log(std::string("[coop] ObjectData/") + part.file + ".arc isn't here: the form shows without its " + (mode == 4 ? "wings" : "cloud cap"));
+            return false;
+        }
+        parts.push_back(std::move(part));
+        return true;
+    };
     auto addRides = [this, st](std::vector<PuppetPart>& parts) {
         for (const char* archive : st->stageRides) {
             if (std::any_of(parts.begin(), parts.end(), [&](const PuppetPart& q) { return q.archive == archive; })) continue;
@@ -1064,7 +1308,7 @@ void Machine::installCoop() {
             parts.push_back(std::move(part));
         }
     };
-    auto partsOf = [this, puppetArchives, addRides, addBubble](const CoopRemote& r) {
+    auto partsOf = [this, puppetArchives, addRides, addBubble, addAccessory](const CoopRemote& r) {
         std::vector<PuppetPart> parts;
         const std::vector<std::string> arcs = puppetArchives(r);
         for (const std::string& a : arcs) {
@@ -1090,11 +1334,14 @@ void Machine::installCoop() {
                 if (a == b && (boo || !isBooExtra(a)) && discHasFile("ObjectData/" + coopCostumeArchive(a, coopSlotOf(r.info.id)) + ".arc")) part.file = coopCostumeArchive(a, coopSlotOf(r.info.id));
             parts.push_back(std::move(part));
         }
+        // the accessory of the form they were last seen in (Bee's wings, Cloud's cap: never sent, made
+        // from its copy for their slot and posed from their body, poseAccessories)
+        if (!r.states.empty()) addAccessory(parts, r.states.back().powerUpId, luigiSkeleton(arcs, r.info.characterId), coopSlotOf(r.info.id));
         addRides(parts);
         addBubble(parts, r.info.bubbleCharacter);  // (the character they chose: Luigi green from the start)
         return parts;
     };
-    auto planPuppets = [this, st, partsOf, addRides, addBubble](const std::string& stage, s32 scenario) {
+    auto planPuppets = [this, st, partsOf, addRides, addBubble, addAccessory](const std::string& stage, s32 scenario) {
         st->puppets.clear(), st->jobs.clear(), st->job = 0;
         st->stageRides.clear();
         if (stage == "TamakoroPlanetGalaxy" || stage == "TamakoroSliderGalaxy") st->stageRides.push_back("Tamakoro");
@@ -1177,6 +1424,7 @@ void Machine::installCoop() {
                     PlayerState formState;
                     // (a whole-body form first: a Yoshi player's state is read as his suit then, puppetArchives)
                     std::vector<std::string> forms = look.forms;
+                    std::erase_if(forms, [](const std::string& a) { return isCoopAccessory(a); });  // (their accessories: below)
                     // (a ghost shown as Mario in place of its character: only Mario's and Luigi's own bodies, no
                     // princess's Boo or crown)
                     if (character != look.character)
@@ -1208,6 +1456,18 @@ void Machine::installCoop() {
                         for (PuppetPart& q : partsOf(br))
                             if (isBaseArchive(q.archive) && !q.file.empty() && discHasFile("ObjectData/" + q.file + ".arc")) parts.push_back(std::move(q));
                     }
+                }
+                // The forms' accessories (Bee's wings, Cloud's cap), from copies of its own (its slot's): those the
+                // run's forms list (a ghost saved with them), or those of the Bee and Cloud bodies it lists
+                // (one saved before: a costume's then shows none), posed from its body as a remote player's
+                {
+                    std::vector<std::pair<int, bool>> want;  // (player mode, Luigi's)
+                    for (const std::string& a : look.forms) {
+                        if (a == "BeeMarioWing" || a == "BeeMario" || a == "BeeLuigi") want.push_back({4, false});
+                        if (a == "CloudMarioCap" || a == "CloudMario") want.push_back({12, false});
+                        if (a == "CloudLuigiCap" || a == "CloudLuigi") want.push_back({12, true});
+                    }
+                    for (const auto& [mode, luigi] : want) addAccessory(parts, mode, luigi, coopSlotOf(r.info.id));
                 }
                 if (parts.size() > kGhostMaxParts) {
                     log("[time attack] the ghost has " + std::to_string(parts.size()) + " models: the last " + std::to_string(parts.size() - kGhostMaxParts) + " not made");
@@ -1288,6 +1548,9 @@ void Machine::installCoop() {
             writeM34(*mMem, c.gpr[3] + kBlockMtx, hiddenMtx());
             mMem->write32(c.gpr[3] + kBlockShadowPos + 4, std::bit_cast<u32>(-1.0e6f));
             mMem->write32(c.gpr[3] + kBlockShadowDir + 4, std::bit_cast<u32>(-1.0f));
+            // the wings' animation names, for the calls that start them (poseAccessories)
+            for (u32 a = 0; a < 4; a++)
+                for (u32 q = 0; kWingAnims[a][q] && q + 1 < kBlockAnimName; q++) mMem->write8(c.gpr[3] + kBlockAnimNames + a * kBlockAnimName + q, static_cast<u8>(kWingAnims[a][q]));
             for (GuestChain::Call& call : st->build.calls)
                 for (u32& a : call.a)
                     if ((a & 0xFFFFFF00u) == 0xFFFFFD00u) a = c.gpr[3] + (a & 0xFF);
@@ -1460,6 +1723,70 @@ void Machine::installCoop() {
             s.parts.push_back(std::move(part));
         }
     };
+    // A form's accessories on a puppet posed for state `s` (its models posed already, part.rel), with no
+    // byte more on the wire: derived from what every state carries.
+    //   - Shown in the form they belong to (the state's player mode: 4 Bee, 12 Cloud), hung from the joint
+    //     of the puppet's posed body the game hangs them from (Mario's skeleton: Spine2, the wings' scale
+    //     normalised as their FixedPosition does; CapPosition, the cap's frame made from its Y and Z as
+    //     CloudMarioHat does), else a costume's equivalent joint (findHangs). No such joint: not shown.
+    //   - Their own joints are as their own animation leaves them (calcAnmMtx below moves the whole
+    //     model from where it was made to where it hangs). The wings play the animation the game picks
+    //     (MarioActor::updateBeeWingAnimation), derived from the pose: on the ground Wait; in the air Fly
+    //     while rising along the player's up axis, FlyWait while sinking slowly, FlyFall when falling (the
+    //     flight timer isn't sent: the speed stands for it). A change holds 4 frames before it plays.
+    //     The cap has no animation: the game swings its three joints on springs (CloudMarioHat::
+    //     updateDynamics), which a puppet doesn't run, so it shows at rest.
+    // `calls` gets the game calls that start the wings' animations (MR::startBck, startBva, startBtk /
+    // stopBtk, as the game makes them, with the names in the puppet's block).
+    auto poseAccessories = [this](Puppet& p, const PlayerState& s, std::vector<GuestChain::Call>& calls) {
+        static const u32 bck = mSyms.addressOf("startBck__2MRFPC9LiveActorPCcPCc"), bva = mSyms.addressOf("startBva__2MRFPC9LiveActorPCc");
+        static const u32 btk = mSyms.addressOf("startBtk__2MRFPC9LiveActorPCc"), btkStop = mSyms.addressOf("stopBtk__2MRFPC9LiveActor");
+        for (PuppetPart& acc : p.parts) {
+            if (acc.accessory == kAccNone) continue;
+            acc.posed = false;
+            const bool wing = acc.accessory == kAccWing;
+            if (!acc.model || acc.joints <= 0 || !p.block || s.powerUpId != (wing ? 4 : 12)) continue;
+            // the body it hangs from: Mario's skeleton first (the game's own joint), else a costume
+            const PuppetPart* from = nullptr;
+            for (int pass = 0; pass < 2 && !from; pass++)
+                for (const PuppetPart& q : p.parts) {
+                    const Hang& h = q.hang[acc.accessory - 1];
+                    if (q.accessory != kAccNone || !q.posed || !q.model || h.joint < 0 || h.joint >= static_cast<int>(q.rel.size()) || h.exact != (pass == 0)) continue;
+                    from = &q;
+                    break;
+                }
+            if (!from) {
+                if (!acc.warned) log("[coop] " + p.name + "'s " + acc.archive + ": no joint of their body to hang it from, not shown");
+                acc.warned = true;
+                continue;
+            }
+            const Hang& h = from->hang[acc.accessory - 1];
+            const M34 at = mul(from->rel[h.joint], h.off);
+            acc.attach = wing ? unitColumns(at) : frameFromYZ(at);
+            acc.posed = true, acc.expression = 0xFF, acc.hidden = 0;
+            if (!wing) continue;
+            // the wings' animation, from the pose: on the ground, rising, sinking, falling
+            int want = kWingWait;
+            if (s.actionFlags & kCoopInAir) {
+                float up[3], r[3][4];
+                fromQuat(s.rotQuat, r);
+                for (int i = 0; i < 3; i++) up[i] = r[i][1];
+                const float rise = s.vel[0] * up[0] + s.vel[1] * up[1] + s.vel[2] * up[2];  // (units a frame)
+                want = rise > 0.5f ? kWingFly : rise > -6.0f ? kWingFlyWait : kWingFlyFall;
+            }
+            if (want != acc.wingWant) acc.wingWant = want, acc.wingWantFrames = 0;
+            if (acc.wingAnim >= 0 && (want == acc.wingAnim || ++acc.wingWantFrames < 4)) continue;
+            acc.wingAnim = want;
+            const u32 name = p.block + kBlockAnimNames + static_cast<u32>(want) * kBlockAnimName;
+            auto has = [&](int k) { return (acc.anims >> (want * 3 + k)) & 1; };
+            if (bck && has(0)) calls.push_back({bck, {acc.actor, name, 0}});
+            if (bva && has(1)) calls.push_back({bva, {acc.actor, name}});
+            if (btk && has(2)) calls.push_back({btk, {acc.actor, name}});
+            else if (btkStop && (acc.anims >> (kWingFly * 3 + 2)) & 1) calls.push_back({btkStop, {acc.actor}});
+            static const bool trace = std::getenv("G2C_COOP_LOG") != nullptr;
+            if (trace) log("[coop] " + p.name + "'s wings: " + kWingAnims[want]);
+        }
+    };
     // Time Attack's ghost (solo play): its puppet posed from a sample of the best run (nullptr: out of
     // sight), as a remote player's puppet is from their state, but with no shadow, tag or sounds,
     // see-through (Ice's clear look on its own copies, clearIceModel), and its models shown only while
@@ -1473,7 +1800,7 @@ void Machine::installCoop() {
     // a costume, Yoshi), Mario's own models (which the samples always carry) are hidden. Without that
     // form's model (an older ghost, or no copy of it) the ghost shows what fits the sample's skeleton:
     // Mario's or Luigi's body in their suits.
-    auto placeGhost = [this, st](Puppet& p, const PlayerState* s, std::vector<GuestChain::Call>& calls) {
+    auto placeGhost = [this, st, poseAccessories](Puppet& p, const PlayerState* s, std::vector<GuestChain::Call>& calls) {
         constexpr int kGhostLook = 3000;  // PuppetPart::look: made see-through, in the look of player mode (look - kGhostLook)
         static const u32 hideFn = mSyms.addressOf("hideModel__2MRFP9LiveActor");
         static const u32 showFn = mSyms.addressOf("showModel__2MRFP9LiveActor");
@@ -1494,6 +1821,7 @@ void Machine::installCoop() {
                 return q.model && q.archive == first->archive && q.joints == static_cast<int>(first->joints.size());
             });
             for (PuppetPart& part : p.parts) {
+                if (part.accessory != kAccNone) continue;  // (posed from its body: below)
                 if (yoshiShown && part.archive.rfind("Yoshi", 0) != 0) continue;
                 if (baseHidden && isBaseArchive(part.archive)) continue;
                 const CoopPart* sp = partFor(part, *s);
@@ -1508,6 +1836,8 @@ void Machine::installCoop() {
                 if (!part.file.empty() && part.model) st->drawMasks.push_back({mMem->read32(part.model + kModelData), part.hidden});
                 anyPosed = true;
             }
+            // the form's accessories (Bee's wings, Cloud's cap), from its body as posed
+            if (anyPosed) poseAccessories(p, *s, calls);
         }
         writeM34(*mMem, p.block + kBlockMtx, anyPosed ? base : hiddenMtx());
         mMem->write32(p.block + kBlockShadowPos, 0), mMem->write32(p.block + kBlockShadowPos + 8, 0);  // (no shadow: far below)
@@ -1558,7 +1888,7 @@ void Machine::installCoop() {
             calls.push_back({want ? showFn : hideFn, {part.actor}});
         }
     };
-    hook("updateBehavior__10MarioActorFv", [this, st, poseOf, placeGhost, undoLateRequests, paintSpareYoshi, addHands, shapesOf, brkFrame, startSound, startLevelSound, behavior, modelOf, jointsOf, anmOf, localParts, stageName, scenarioNo, screenW, screenH, screenPos, isLuigi, startJob, finishJob, patchBlock, partsOf](CpuContext& c) {
+    hook("updateBehavior__10MarioActorFv", [this, st, poseOf, placeGhost, poseAccessories, addAccessory, undoLateRequests, paintSpareYoshi, addHands, shapesOf, brkFrame, startSound, startLevelSound, behavior, modelOf, jointsOf, anmOf, localParts, stageName, scenarioNo, screenW, screenH, screenPos, isLuigi, startJob, finishJob, patchBlock, partsOf](CpuContext& c) {
         // models made mid-stage: their jobs' chains, between frames
         if (st->late && st->build.running && !st->frame.running) {
             patchBlock(c);
@@ -1576,6 +1906,13 @@ void Machine::installCoop() {
                 st->puppets.push_back(std::move(np));
             }
             st->latePending.clear();
+            // models added to a puppet that has its block (a form's accessory): made at its matrix
+            for (auto& [idx, part] : st->lateExtras) {
+                if (idx >= st->puppets.size() || !st->puppets[idx].block) continue;
+                st->puppets[idx].parts.push_back(std::move(part));
+                st->jobs.push_back({idx, st->puppets[idx].parts.size() - 1});
+            }
+            st->lateExtras.clear();
             if (startJob()) return st->build.step(c, behavior);
             st->late = false;
             undoLateRequests();
@@ -1936,6 +2273,31 @@ void Machine::installCoop() {
                     if (p.spare) st->lateUntil[id] = mMmio.viFrames() + 300, waiting = true;
                 }
             }
+            // A puppet of their own without their form's accessory (they became Bee or Cloud mid-stage, a
+            // costume's form sends no body of its own): only the accessory made now and added to it (the
+            // whole puppet again would make its models' data a second time, and such a second actor
+            // wasn't drawn), with the same room and memory checks
+            if (lateModels && !p.spare && lacks.empty() && st->roomMade && st->heapGddr && st->fileCache && !waiting) {
+                std::vector<std::string> arcs;
+                for (const CoopPart& sp : s.parts) arcs.push_back(sp.archive);
+                const char* acc = coopAccessoryArchive(s.powerUpId, luigiSkeleton(arcs, r.info.characterId));
+                if (acc && std::none_of(p.parts.begin(), p.parts.end(), [&](const PuppetPart& q) { return q.archive == acc; }) &&
+                    st->lateTried.insert({id, std::string("+") + acc}).second) {
+                    std::vector<PuppetPart> extra;
+                    if (addAccessory(extra, s.powerUpId, luigiSkeleton(arcs, r.info.characterId), coopSlotOf(id))) {
+                        const u32 free = mMem->isMapped(st->heapGddr + 0x6C, 4) ? mMem->read32(st->heapGddr + 0x6C) : 0;
+                        const u32 block = mMem->isMapped(st->fileCache + 0x6C, 4) ? mMem->read32(st->fileCache + 0x6C) : 0;
+                        const u32 need = kLateCacheMargin + discFileLoadedSize("ObjectData/" + extra[0].file + ".arc");
+                        if (st->lateMade + 1 > kLateParts || block < need || free < kLateHeapNeeded) {
+                            log("[coop] " + r.info.name + "'s " + acc + " can't be made mid-stage (room or memory): their form shows without it");
+                        } else {
+                            st->lateMade++, st->lateStart = true;
+                            log("[coop] making " + r.info.name + "'s " + acc + " mid-stage at VI " + std::to_string(mMmio.viFrames()));
+                            st->lateExtras.push_back({static_cast<std::size_t>(&p - st->puppets.data()), std::move(extra[0])});
+                        }
+                    }
+                }
+            }
             // a spare's Yoshi in their Yoshi colour (every spare's Yoshi shares one model data, made
             // from the green copy: its textures repainted from their green)
             if (p.spare && r.info.yoshiColour != st->spareYoshiColour)
@@ -1973,6 +2335,7 @@ void Machine::installCoop() {
                     }
                     continue;
                 }
+                if (part.accessory != kAccNone) continue;  // (a form's accessory: posed from their body, below)
                 if (riderHidden && part.archive.rfind("Yoshi", 0) != 0) continue;  // (Yoshi's hands show: they are his)
                 const CoopPart* sp = partFor(part, s);
                 if (!sp) continue;
@@ -1989,6 +2352,9 @@ void Machine::installCoop() {
                 if (!part.file.empty() && part.model) st->drawMasks.push_back({mMem->read32(part.model + kModelData), part.hidden});
                 anyPosed = true;
             }
+            // their form's accessories (Bee's wings, Cloud's cap): from their body as posed, nothing sent
+            // (their calls after the screen positions, whose results are read by place: with the sounds)
+            if (anyPosed) poseAccessories(p, s, soundCalls);
             // None of its models is what they show now: out of sight rather than standing in its
             // rest pose; the tag stays. (Its models not shown now are hidden when posed, below.)
             writeM34(*mMem, p.block + kBlockMtx, anyPosed ? base : hiddenMtx());
@@ -2333,6 +2699,13 @@ void Machine::installCoop() {
                 const M34 base = readM34(*mMem, model + kModelBaseMtx);
                 if (!part.posed) {  // not what they show now (hidden too, below): collapsed, nothing drawn
                     for (int i = 0; i < part.joints; i++) writeM34(*mMem, anm + i * 0x30, collapsed(base));
+                    return;
+                }
+                // a form's accessory: its own joints as its animation left them (relative to the matrix it
+                // was made at, the puppet's base), all moved to where it hangs on the body
+                if (part.accessory != kAccNone) {
+                    const M34 to = mul(mul(base, part.attach), inverse(base));
+                    for (int i = 0; i < part.joints; i++) writeM34(*mMem, anm + i * 0x30, mul(to, readM34(*mMem, anm + i * 0x30)));
                     return;
                 }
                 for (int i = 0; i < part.joints; i++) writeM34(*mMem, anm + i * 0x30, mul(base, part.rel[i]));

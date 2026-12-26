@@ -24,7 +24,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* kStampVersion = "coop-models-16";
+constexpr const char* kStampVersion = "coop-models-17";  // (17: the forms' accessories, kCoopAccessoryArchives)
 constexpr int kColours = static_cast<int>(std::size(kYoshiColours));
 
 std::uint32_t be32(const Bytes& d, std::size_t o) { return o + 4 <= d.size() ? rdBe32(&d[o]) : 0; }
@@ -317,6 +317,9 @@ bool ensureCoopYoshis(const fs::path& gameData, const fs::path& patchRoot, std::
         for (const char* b : kCoopSlotArchives)
             for (int k = 0; k < kCoopCostumeSlots && all; k++)
                 if (fs::is_regular_file(objects / (std::string(b) + ".arc"), ec)) all = fs::is_regular_file(dir / (coopCostumeArchive(b, k) + ".arc"), ec);
+        for (const char* b : kCoopAccessoryArchives)
+            for (int k = 0; k < kCoopCostumeSlots && all; k++)
+                if (fs::is_regular_file(objects / (std::string(b) + ".arc"), ec)) all = fs::is_regular_file(dir / (coopCostumeArchive(b, k) + ".arc"), ec);
         for (int k = 0; k < static_cast<int>(Character::Count) && all; k++)
             if (fs::is_regular_file(objects / (std::string(kCoopBubbleArchive) + ".arc"), ec)) all = fs::is_regular_file(dir / (coopBubbleArchive(k) + ".arc"), ec);
         if (all) return true;
@@ -389,6 +392,26 @@ bool ensureCoopYoshis(const fs::path& gameData, const fs::path& patchRoot, std::
             for (const auto& [n, f] : files) {
                 ArcFile c = f;
                 if (n == model->first) c.name = name + ".bdl";
+                out.push_back(std::move(c));
+            }
+            if (!writeFile(dir / (name + ".arc"), filesArchive(name, out), err)) return false;
+        }
+    }
+    // the forms' accessories (Bee's wings, Cloud's cap) once more per player slot, with their animations:
+    // a puppet's wings play their own visibility animation, set on the model data's shapes (shared by
+    // every model made from one archive), and the ghost's are see-through
+    for (const char* b : kCoopAccessoryArchives) {
+        std::string sha;
+        const auto files = rootFiles(objects / (std::string(b) + ".arc"), sha);
+        auto model = files.find(std::string(b) + ".bdl");
+        if (model == files.end()) model = files.find(std::string(b) + ".bmd");
+        if (model == files.end()) continue;  // (not on this disc: no accessory, puppets show the form without it)
+        for (int k = 0; k < kCoopCostumeSlots; k++) {
+            const std::string name = coopCostumeArchive(b, k);
+            std::vector<ArcFile> out;
+            for (const auto& [n, f] : files) {
+                ArcFile c = f;
+                if (n == model->first) c.name = name + n.substr(n.size() - 4);
                 out.push_back(std::move(c));
             }
             if (!writeFile(dir / (name + ".arc"), filesArchive(name, out), err)) return false;
