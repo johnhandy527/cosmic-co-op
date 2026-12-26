@@ -2,6 +2,7 @@
 import importlib.util
 import hashlib
 from pathlib import Path
+import re
 import struct
 import tempfile
 import unittest
@@ -13,6 +14,18 @@ spec.loader.exec_module(package)
 
 
 class WindowsPackageTest(unittest.TestCase):
+    def test_downloads_share_default_room_server(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        defaults = []
+        for filename in ("ios-port-core.yml", "ios-packaging.yml", "apple-packaging.yml"):
+            source = (workflows / filename).read_text()
+            if filename == "ios-port-core.yml":
+                source = source.split("  windows-x64-desktop:", 1)[1]
+            values = re.findall(r"-DG2C_DEFAULT_RELAY_SERVER=([^\s\"']+)", source)
+            self.assertEqual(len(values), 1, f"{filename}: expected one explicit default relay")
+            defaults.append(values[0])
+        self.assertEqual(len(set(defaults)), 1, f"Download relay defaults disagree: {defaults}")
+
     def test_stage_excludes_all_unlisted_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

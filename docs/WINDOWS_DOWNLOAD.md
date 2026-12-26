@@ -32,10 +32,10 @@ after import, it loads your DOL at runtime and uses the PPC JIT/interpreter.
 Optional dxcompiler.dll is not bundled; Vulkan can use the built-in shaders.
 Optional character packs and some decorative art are not included.
 
-This import-test build keeps the desktop job's local room-server default
-(127.0.0.1:27016). Room codes/public rooms do not connect to an Internet relay
-out of the box. For online tests, configure your chosen relay in the
-co-op panel's "Room server" field, or run your own local room server.
+The default room server is cosmiccoop.duckdns.org:27016, the same as the iOS
+and Mac CI builds. To use another relay, change the co-op panel's "Room server"
+field. This shared setting is not proof that crossplay works; no real-device
+or crossplay test was run.
 
 CI checks this exact folder from a separate temporary directory with only
 Windows on PATH: the CPU self-test passes, an invented RVZ extracts correctly,
