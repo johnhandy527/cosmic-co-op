@@ -21,7 +21,10 @@ public:
     explicit GameDataImporter(std::filesystem::path gameDataDir);
     ~GameDataImporter();
 
-    // True if gameDataDir/sys/main.dol exists and matches the SB4E01 hash.
+    // True if gameDataDir/files is a directory and sys/main.dol is a regular
+    // file matching the SB4E01 hash. Imports publish only a completed staging
+    // directory; abandoned sibling .importing directories are never accepted.
+    // Manually copied/existing extracted folders retain the same requirements.
     bool hasValidGameData() const;
 
     // Starts verification + copy on a worker thread.
@@ -35,7 +38,7 @@ public:
 
 private:
     void run(std::filesystem::path root);     // the worker: a disc image goes through Dolphin first, then import()
-    void import(std::filesystem::path root);  // verify and copy a folder or an RVZ
+    void import(std::filesystem::path root, const std::filesystem::path& outRoot);  // verify and copy into staging
     // An .iso/.wbfs is encrypted, so the player's own Dolphin reads it (DolphinTool extract):
     // false when the import stops here (failed), else `root` is what import() takes.
     bool viaDolphin(std::filesystem::path& root, std::filesystem::path& tmp);
@@ -53,7 +56,8 @@ private:
     std::atomic<bool> mQuit{false};
 };
 
-// Returns the SHA-1 (lower-case hex) of a file, or an empty string on read failure.
+// Returns the SHA-1 (lower-case hex) for main.dol verification, or an empty
+// string on read failure or when the file exceeds the 128 MiB importer limit.
 std::string sha1_of_file(const std::filesystem::path& path);
 
 }  // namespace g2c

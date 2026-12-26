@@ -9,6 +9,64 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# The guest CPU is deliberately buildable without SDL, networking, graphics, or desktop services.
+# xbyak emits x86-64 machine code; every other architecture uses the interpreter-only backend.
+set(G2C_PPC_JIT_DEFAULT OFF)
+set(G2C_PPC_JIT_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+# On Apple the host processor does not necessarily describe the target slices.
+# A universal binary must use the interpreter in every slice.
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    set(G2C_PPC_JIT_ARCH "${CMAKE_OSX_ARCHITECTURES}")
+endif()
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+   (G2C_PPC_JIT_ARCH MATCHES "^(x86_64|AMD64|amd64)$" OR
+    (MSVC AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64")))
+    set(G2C_PPC_JIT_DEFAULT ON)
+endif()
+option(G2C_ENABLE_PPC_JIT "Build the x86-64 PowerPC block JIT" ${G2C_PPC_JIT_DEFAULT})
+option(G2C_BUILD_GUEST_CPU_ONLY "Configure only the SDL-free guest CPU/interpreter library" OFF)
+if(G2C_ENABLE_PPC_JIT AND NOT G2C_PPC_JIT_DEFAULT)
+    message(FATAL_ERROR "G2C_ENABLE_PPC_JIT requires an x86/x86-64 target; use the interpreter backend on ARM64")
+endif()
+
+include(FetchContent)
+if(G2C_ENABLE_PPC_JIT)
+    FetchContent_Declare(xbyak
+        GIT_REPOSITORY https://github.com/herumi/xbyak.git
+        GIT_TAG v7.07
+        GIT_SHALLOW TRUE)
+    FetchContent_GetProperties(xbyak)
+    if(NOT xbyak_POPULATED)
+        FetchContent_Populate(xbyak)
+    endif()
+    set(G2C_PPC_JIT_SOURCE runtime/ppc/jit.cpp runtime/ppc/jit_test.cpp)
+else()
+    set(G2C_PPC_JIT_SOURCE runtime/ppc/jit_stub.cpp)
+endif()
+
+add_library(g2c_guest_cpu STATIC
+    runtime/dispatch.cpp
+    runtime/dol.cpp
+    runtime/ppc/interpreter.cpp
+    ${G2C_PPC_JIT_SOURCE})
+target_include_directories(g2c_guest_cpu PUBLIC runtime)
+if(G2C_ENABLE_PPC_JIT)
+    target_include_directories(g2c_guest_cpu PRIVATE ${xbyak_SOURCE_DIR})
+    target_compile_definitions(g2c_guest_cpu PUBLIC G2C_HAS_PPC_JIT=1)
+else()
+    target_compile_definitions(g2c_guest_cpu PUBLIC G2C_HAS_PPC_JIT=0)
+endif()
+if(G2C_BUILD_GUEST_CPU_ONLY)
+    message(STATUS "Galaxy2Coop: configuring the SDL-free guest CPU/interpreter target only")
+    return()
+endif()
+set(G2C_IOS OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(G2C_IOS ON)
+endif()
+option(G2C_LIFT_GAME_CODE "Lift the local game executable when present" ON)
+
+
 # ---------------------------------------------------------------- options
 set(G2C_DOL "${CMAKE_CURRENT_SOURCE_DIR}/bin/game_data/sys/main.dol" CACHE FILEPATH
     "Path to YOUR OWN SMG2 (SB4E01) main.dol; lifted at build time, never committed")
@@ -33,10 +91,6 @@ FetchContent_Declare(SDL3
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.91.9
-    GIT_SHALLOW TRUE)
-FetchContent_Declare(xbyak
-    GIT_REPOSITORY https://github.com/herumi/xbyak.git
-    GIT_TAG v7.07
     GIT_SHALLOW TRUE)
 FetchContent_Declare(zstd
     GIT_REPOSITORY https://github.com/facebook/zstd.git
@@ -73,10 +127,6 @@ file(GLOB G2C_ZSTD_SRCS "${zstd_SOURCE_DIR}/lib/common/*.c" "${zstd_SOURCE_DIR}/
 add_library(g2c_zstd STATIC ${G2C_ZSTD_SRCS})
 target_include_directories(g2c_zstd PUBLIC "${zstd_SOURCE_DIR}/lib")
 target_compile_definitions(g2c_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
-FetchContent_GetProperties(xbyak)
-if(NOT xbyak_POPULATED)
-    FetchContent_Populate(xbyak)
-endif()
 FetchContent_GetProperties(SDL3)
 if(NOT sdl3_POPULATED)
     FetchContent_Populate(SDL3)
@@ -109,11 +159,20 @@ add_library(imgui STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui/imgui_impl_sdlgpu3.cpp)
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC SDL3::SDL3-static)
+if(APPLE)
+    # ImGui 1.91.9 tests TARGET_OS_MAC, which is also true on iOS.
+    # Select its existing iPhone device metallib using the macOS-specific macro.
+    set(G2C_IMGUI_SHADERS "${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3_shaders.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${G2C_IMGUI_SHADERS}")
+    file(READ "${G2C_IMGUI_SHADERS}" G2C_IMGUI_SHADER_SOURCE)
+    string(REPLACE "#if TARGET_OS_MAC" "#if TARGET_OS_OSX" G2C_IMGUI_SHADER_SOURCE "${G2C_IMGUI_SHADER_SOURCE}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/imgui_impl_sdlgpu3_shaders.h"
+        CONTENT "@G2C_IMGUI_SHADER_SOURCE@" @ONLY)
+    target_include_directories(imgui BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+endif()
 
 # ---------------------------------------------------------------- runtime
 add_library(g2c_runtime STATIC
-    runtime/dispatch.cpp
-    runtime/dol.cpp
     runtime/machine.cpp
     runtime/qol_hooks.cpp
     runtime/characters.cpp
@@ -147,25 +206,26 @@ add_library(g2c_runtime STATIC
     runtime/gx/soft_renderer.cpp
     runtime/gx/texture.cpp
     runtime/mmio.cpp
-    runtime/symbols.cpp
-    runtime/ppc/interpreter.cpp
-    runtime/ppc/jit.cpp
-    runtime/ppc/jit_test.cpp)
-target_include_directories(g2c_runtime PUBLIC runtime ${xbyak_SOURCE_DIR})
-target_link_libraries(g2c_runtime PUBLIC SDL3::SDL3-static g2c_enet)
+    runtime/symbols.cpp)
+target_include_directories(g2c_runtime PUBLIC runtime)
+target_link_libraries(g2c_runtime PUBLIC g2c_guest_cpu SDL3::SDL3-static g2c_enet)
+if(APPLE)
+    include(cmake/metal.cmake)
+endif()
 # the room server built into the game (the standalone tool leaves this undefined)
 set_source_files_properties(tools/coop_relay/coop_relay.cpp PROPERTIES COMPILE_DEFINITIONS COOP_RELAY_EMBED)
 if(WIN32)
     target_link_libraries(g2c_runtime PUBLIC ole32 oleaut32)
 endif()
 if(MSVC)
+    target_compile_options(g2c_guest_cpu PUBLIC /utf-8 /permissive- /W3)
     target_compile_options(g2c_runtime PUBLIC /utf-8 /permissive- /W3)
 endif()
 
 # ---------------------------------------------------------------- lifted code
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(G2C_RECOMP_DIR "${CMAKE_BINARY_DIR}/recomp")
-if(EXISTS "${G2C_DOL}")
+if(G2C_LIFT_GAME_CODE AND NOT G2C_IOS AND EXISTS "${G2C_DOL}")
     set(G2C_RECOMP_OUT "${G2C_RECOMP_DIR}/recomp_decls.hpp" "${G2C_RECOMP_DIR}/recomp_register.cpp")
     set(G2C_RECOMP_SRCS "${G2C_RECOMP_DIR}/recomp_register.cpp")
     math(EXPR _last "${G2C_SHARDS} - 1")
@@ -193,7 +253,7 @@ if(EXISTS "${G2C_DOL}")
     message(STATUS "Galaxy2Coop: lifting ${G2C_DOL} (units: ${G2C_LIFT_UNITS})")
 else()
     set(G2C_RECOMP_SRCS src/recomp_stub.cpp)
-    message(WARNING "Galaxy2Coop: G2C_DOL not found (${G2C_DOL}); building without lifted code")
+    message(STATUS "Galaxy2Coop: building without lifted code")
 endif()
 
 # ---------------------------------------------------------------- executable
@@ -234,6 +294,14 @@ add_executable(Galaxy2Coop
 # build tree can build while bin/Galaxy2Coop.exe is running.
 set(G2C_BIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/bin" CACHE PATH "Folder for Galaxy2Coop.exe and its data")
 set_target_properties(Galaxy2Coop PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${G2C_BIN_DIR}/$<0:>")
+if(G2C_IOS)
+    set(G2C_IOS_BUNDLE_ID "org.cosmiccoop.galaxy2coop" CACHE STRING "iOS app bundle identifier")
+    set_target_properties(Galaxy2Coop PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ios/Info.plist.in"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "${G2C_IOS_BUNDLE_ID}"
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
+endif()
 target_include_directories(Galaxy2Coop PRIVATE src "${G2C_RECOMP_DIR}" "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(Galaxy2Coop PRIVATE g2c_runtime imgui SDL3::SDL3-static g2c_zstd)
 if(WIN32)
@@ -241,8 +309,11 @@ if(WIN32)
 endif()
 # The release version (the GitHub tag is v<this>), and the repository the game looks in for newer ones.
 set(G2C_VERSION "0.9.0" CACHE STRING "Release version; the GitHub tag is v<this>")
+if(G2C_IOS)
+    set_target_properties(Galaxy2Coop PROPERTIES MACOSX_BUNDLE_SHORT_VERSION_STRING "${G2C_VERSION}")
+endif()
 set(G2C_UPDATE_REPO "" CACHE STRING "GitHub owner/repo for auto-update (empty: updates off)")
-if(G2C_UPDATE_REPO)
+if(G2C_UPDATE_REPO AND NOT G2C_IOS)
     target_compile_definitions(Galaxy2Coop PRIVATE G2C_UPDATE_REPO="${G2C_UPDATE_REPO}")
 endif()
 # The build's identity (build_info.hpp: G2C_BUILD_HASH, G2C_BUILD_LABEL "Early Beta (<hash>)"), its
@@ -285,7 +356,7 @@ if(MSVC)
     target_link_options(Galaxy2Coop PRIVATE "/MAP:${CMAKE_BINARY_DIR}/Galaxy2Coop.map")
 endif()
 if(MSVC)
-    set_target_properties(g2c_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    set_target_properties(g2c_guest_cpu g2c_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
     target_link_options(Galaxy2Coop PRIVATE $<$<CONFIG:Release>:/LTCG>)
 endif()
 # Optional executable icon, kept out of the repository (see tools/make_icon.py).
@@ -300,29 +371,33 @@ endif()
 if(MSVC)
     set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT Galaxy2Coop)
 endif()
-# Ship the symbol map (decomp metadata) next to the executable.
-add_custom_command(TARGET Galaxy2Coop POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Galaxy2Coop>/data"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/sb4e01_symbols.txt"
-            "$<TARGET_FILE_DIR:Galaxy2Coop>/data/sb4e01_symbols.txt"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/coop_sync_actors.txt"
-            "$<TARGET_FILE_DIR:Galaxy2Coop>/data/coop_sync_actors.txt"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/coop_sync_bosses.txt"
-            "$<TARGET_FILE_DIR:Galaxy2Coop>/data/coop_sync_bosses.txt")
+# Package only the shipped metadata. Disc data is imported at runtime.
+set(G2C_DATA_FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/sb4e01_symbols.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/coop_sync_actors.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/coop_sync_bosses.txt")
+if(G2C_IOS)
+    target_sources(Galaxy2Coop PRIVATE ${G2C_DATA_FILES})
+    set_source_files_properties(${G2C_DATA_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/data")
+else()
+    add_custom_command(TARGET Galaxy2Coop POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Galaxy2Coop>/data"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${G2C_DATA_FILES} "$<TARGET_FILE_DIR:Galaxy2Coop>/data")
+endif()
 # the checkpoint flags' emblem pictures (not in the code-only copy of the repository)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/flags")
+if(NOT G2C_IOS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/flags")
     add_custom_command(TARGET Galaxy2Coop POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/flags"
                 "$<TARGET_FILE_DIR:Galaxy2Coop>/data/flags")
 endif()
 # the power-up bar's Red Star picture (SMG2's disc has no model of it; not in the code-only copy)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/icons")
+if(NOT G2C_IOS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/icons")
     add_custom_command(TARGET Galaxy2Coop POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/icons"
                 "$<TARGET_FILE_DIR:Galaxy2Coop>/data/icons")
 endif()
 # the join screen's sky and character pictures (not in the code-only copy either)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/loading")
+if(NOT G2C_IOS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/loading")
     add_custom_command(TARGET Galaxy2Coop POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/loading"
                 "$<TARGET_FILE_DIR:Galaxy2Coop>/data/loading")
@@ -330,7 +405,7 @@ endif()
 # The costume characters' models, HUD icons and voice clips (costumes/ObjectData, icons, voices) go into the
 # mods folder, where the game looks for them (runtime/characters.hpp). The character pack is
 # separate from the code: without a costumes folder those characters show as Mario.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/costumes")
+if(NOT G2C_IOS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/costumes")
     add_custom_command(TARGET Galaxy2Coop POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/costumes"
                 "$<TARGET_FILE_DIR:Galaxy2Coop>/mods")
@@ -344,4 +419,15 @@ if(WIN32 AND EXISTS "${G2C_DXC_DIR}/bin/x64/dxcompiler.dll")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${G2C_DXC_DIR}/bin/x64/dxcompiler.dll" "$<TARGET_FILE_DIR:Galaxy2Coop>/dxcompiler.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${G2C_DXC_DIR}/LICENSE-LLVM.txt" "$<TARGET_FILE_DIR:Galaxy2Coop>/dxcompiler-LICENSE-LLVM.txt"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${G2C_DXC_DIR}/LICENCE-MIT.txt" "$<TARGET_FILE_DIR:Galaxy2Coop>/dxcompiler-LICENSE-MIT.txt")
+endif()
+
+option(G2C_NETWORK_TESTS "Build the disc-free ENet and room relay smoke test" OFF)
+if(G2C_NETWORK_TESTS AND NOT G2C_IOS)
+    enable_testing()
+    add_executable(g2c_coop_net_test tools/coop_net_test.cpp)
+    target_link_libraries(g2c_coop_net_test PRIVATE g2c_runtime)
+    add_test(NAME coop-network COMMAND g2c_coop_net_test)
+    set_tests_properties(coop-network PROPERTIES
+        ENVIRONMENT "G2C_NO_UPNP=1"
+        TIMEOUT 40)
 endif()

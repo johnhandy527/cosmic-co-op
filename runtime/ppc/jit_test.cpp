@@ -12,6 +12,7 @@
 
 namespace g2c {
 
+#if G2C_HAS_JIT
 int runJitSelfTest(u32 iterations) {
     WiiMemory mem;
     CpuContext ca(mem), cb(mem);
@@ -166,5 +167,12 @@ int runJitSelfTest(u32 iterations) {
                 static_cast<unsigned long long>(jit.nativeInsns), static_cast<unsigned long long>(jit.fallbackInsns));
     return fails ? 1 : 0;
 }
+
+#else
+int runJitSelfTest(u32) {
+    std::puts("[jit-test] skipped: this build uses the PowerPC interpreter");
+    return 77;
+}
+#endif
 
 }  // namespace g2c

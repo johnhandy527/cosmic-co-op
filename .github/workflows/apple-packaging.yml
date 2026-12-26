@@ -1,0 +1,66 @@
+name: Desktop co-op smoke tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    paths:
+      - '.github/workflows/apple-packaging.yml'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'runtime/**'
+      - 'src/**'
+      - 'tools/build_metal.py'
+      - 'tools/install_spirv_cross.sh'
+      - 'tools/test_build_configuration.py'
+      - 'tools/import_regression_test.*'
+      - 'tools/package_ios.sh'
+      - 'tools/coop_net_test.cpp'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-smoke:
+    name: Co-op smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check architecture selection and shader command safety
+        run: python tools/test_build_configuration.py -v
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libasound2-dev libzstd-dev
+      - name: Check bounded disc parsing and atomic imports with synthetic data
+        if: runner.os == 'Linux'
+        run: |
+          CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" bash tools/import_regression_test.sh
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: |
+          bash tools/install_spirv_cross.sh "$RUNNER_TEMP/spirv-cross-build" "$RUNNER_TEMP/spirv-cross"
+          echo "$RUNNER_TEMP/spirv-cross/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        shell: bash
+        run: |
+          options=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            options+=(-A x64)
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            options+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+          fi
+          cmake -S . -B build/desktop -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DG2C_LIFT_GAME_CODE=OFF -DG2C_NETWORK_TESTS=ON \
+            -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 "${options[@]}"
+      - name: Build game and test
+        run: cmake --build build/desktop --config Release --parallel 3
+      - name: Check real ENet clients and room relay
+        run: ctest --test-dir build/desktop -C Release --output-on-failure

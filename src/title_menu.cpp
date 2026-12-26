@@ -66,8 +66,24 @@ void stepQol(LauncherSettings& s, int q, int dir) {
     s.qol[q] = (s.qol[q] + dir + n) % n;
 }
 
-std::string gpuBackendLabel(const std::string& b) { return std::string("Graphics API: ") + (b == "vulkan" ? "Vulkan" : b == "direct3d12" ? "Direct3D 12" : "Auto"); }
-std::string nextGpuBackend(const std::string& b) { return b == "auto" ? "direct3d12" : b == "direct3d12" ? "vulkan" : "auto"; }
+std::string gpuBackendLabel(const std::string& b) {
+#ifdef __APPLE__
+    (void)b;
+    return "Graphics API: Metal";
+#elif !defined(_WIN32)
+    (void)b;
+    return "Graphics API: Vulkan";
+#else
+    return std::string("Graphics API: ") + (b == "vulkan" ? "Vulkan" : b == "direct3d12" ? "Direct3D 12" : "Auto");
+#endif
+}
+std::string nextGpuBackend(const std::string& b) {
+#ifdef _WIN32
+    return b == "auto" ? "direct3d12" : b == "direct3d12" ? "vulkan" : "auto";
+#else
+    return b;
+#endif
+}
 
 ImU32 rgba(int r, int g, int b, int a) { return IM_COL32(r, g, b, a); }
 
@@ -335,7 +351,13 @@ const char* const kSettingsHelp[14] = {
     "Window, borderless full screen or exclusive full screen. The display mode hotkey (F11) also switches.",
     "Draws extra pictures between the game's own 60 a second for smoother motion: 120, 180, 240, or as many as your monitor shows, up to 240. Applies at the next start.",
     "Shows how many pictures a second reach the window, in the corner of the game.",
+#if defined(__APPLE__)
+    "Metal is used on this device.",
+#elif !defined(_WIN32)
+    "Vulkan is used on this device.",
+#else
     "Auto picks Direct3D 12 or Vulkan. Pick one yourself if the other gives you trouble. Applies at the next start.",
+#endif
     "Fill window shows more of the scene to fill the window's shape. A fixed ratio keeps that shape with bars.",
     "How sharply the game is drawn. Higher is sharper and asks more of the GPU; Native is the Wii's own.",
     "Optional conveniences: skips, faster text, volume, non-stop stars and more.",

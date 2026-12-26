@@ -1,5 +1,6 @@
 #include "first_run.hpp"
 
+#include <SDL3/SDL_platform.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -154,12 +155,18 @@ FirstRunAction FirstRunScreen::frame(const MenuInput& in, const FirstRunStatus& 
     const float lx = std::round(W * 0.075f);
     const float colW = std::min(W * 0.38f, 500 * s);
     const char* lead = "Bring your own copy of the game to start.\nYou only do this once.";
+#ifdef SDL_PLATFORM_IOS
+    const char* help1 = "Using an extracted disc?";
+    const char* help2 = "Copy the extracted game_data folder to the same Files location, then reopen Cosmic Co-op.";
+    const char* kicker = "SUPER MARIO GALAXY 2";
+#else
     const char* help1 = "Have an .iso or .wbfs?";
+    const char* kicker = "SUPER MARIO GALAXY 2  \xc2\xb7  PC";
     const char* help2 = "Drop it too. Cosmic Co-op asks your Dolphin emulator to read it (free, dolphin-emu.org).";
+#endif
     const float blockH = kCaption * s + 2 * g + kDisplay * s * 1.15f + 2 * g + measure(body, kBody * 1.15f * s, lead, colW).y + 4 * g + kCaption * s * 1.5f +
                          measure(body, kCaption * s, help2, colW).y;
     float y = std::round((zone.p0.y + zone.p1.y) * 0.5f - blockH * 0.5f);
-    const char* kicker = "SUPER MARIO GALAXY 2  \xc2\xb7  PC";
     {
         // letter-spaced caption
         float x = lx;
@@ -228,15 +235,26 @@ FirstRunAction FirstRunScreen::frame(const MenuInput& in, const FirstRunStatus& 
     float zy = zone.p0.y + zone.h() * 0.14f;
     disc(dl, ImVec2(zone.cx(), zy + 34 * s), 34 * s, busy ? 120 : 255);
     zy += 68 * s + 3 * g;
-    centred(dl, bold, kTitle * s, zone.cx(), zy, text(kTextStrong), "Drop your game here");
+#ifdef SDL_PLATFORM_IOS
+    const char* header = "Add game.rvz in Files";
+    const char* detail = "On My iPhone / iPad > Cosmic Co-op";
+    const char* primaryLabel = "Import game.rvz";
+#else
+    const char* header = "Drop your game here";
+    const char* detail = "an .rvz, .iso or .wbfs file, or an extracted folder";
+    const char* primaryLabel = "Choose a file";
+#endif
+    centred(dl, bold, kTitle * s, zone.cx(), zy, text(kTextStrong), header);
     zy += kTitle * s * 1.35f;
-    centred(dl, body, kCaption * s, zone.cx(), zy, text(kTextMuted), "an .rvz, .iso or .wbfs file, or an extracted folder");
+    centred(dl, body, kCaption * s, zone.cx(), zy, text(kTextMuted), detail);
     zy += kCaption * s * 1.5f + 3 * g;
 
+#ifndef SDL_PLATFORM_IOS
     if (!busy) {
         if (in.up || in.left) mSel = (mSel + 1) % 2;
         if (in.down || in.right) mSel = (mSel + 1) % 2;
     }
+#endif
     // primary: a file
     const float pw = std::min(zone.w() * 0.62f, 320 * s), ph = 6 * g;
     const Rect primary{ImVec2(zone.cx() - pw * 0.5f, zy), ImVec2(zone.cx() + pw * 0.5f, zy + ph)};
@@ -246,7 +264,10 @@ FirstRunAction FirstRunScreen::frame(const MenuInput& in, const FirstRunStatus& 
     const int pa = busy ? 110 : 255;
     if (pFocus) dl->AddRect(ImVec2(primary.p0.x - 4 * s, primary.p0.y - 4 * s), ImVec2(primary.p1.x + 4 * s, primary.p1.y + 4 * s), rgba(255, 205, 64, 120), ph * 0.5f + 4 * s, 0, 2 * s);
     dl->AddRectFilled(primary.p0, primary.p1, pHover ? rgba(255, 220, 110, pa) : rgba(255, 205, 64, pa), ph * 0.5f);
-    centred(dl, bold, kBody * s, primary.cx(), primary.p0.y + (ph - kBody * s * 1.3f) * 0.5f, busy ? rgba(28, 22, 48, 160) : kAccentInk, "Choose a file");
+    centred(dl, bold, kBody * s, primary.cx(), primary.p0.y + (ph - kBody * s * 1.3f) * 0.5f, busy ? rgba(28, 22, 48, 160) : kAccentInk, primaryLabel);
+#ifdef SDL_PLATFORM_IOS
+    if (!busy && ((primary.contains(io.MousePos) && io.MouseClicked[0]) || in.confirm)) action = FirstRunAction::PickImage;
+#else
     zy += ph + 2 * g;
     // secondary: a folder (a quieter text button)
     const char* sec = "Choose a folder instead";
@@ -263,6 +284,7 @@ FirstRunAction FirstRunScreen::frame(const MenuInput& in, const FirstRunStatus& 
         else if ((sHover && io.MouseClicked[0]) || (sFocus && in.confirm)) action = FirstRunAction::PickFolder;
     }
 
+#endif
     // the zone's footnote, or what went wrong
     const float fy = zone.p1.y - 4 * g;
     if (st.kind == FirstRunStatus::Kind::Failed && !st.message.empty()) {
@@ -281,7 +303,7 @@ FirstRunAction FirstRunScreen::frame(const MenuInput& in, const FirstRunStatus& 
     } else if (st.pickerOpen) {
         centred(dl, body, kCaption * s, zone.cx(), fy, text(kTextMuted), "Waiting for your choice...");
     } else {
-        centred(dl, body, kCaption * s, zone.cx(), fy, text(kTextMuted - 30), "USA version (SB4E01)  \xc2\xb7  about 1.3 GB, copied next to the app");
+        centred(dl, body, kCaption * s, zone.cx(), fy, text(kTextMuted - 30), "USA version (SB4E01)  \xc2\xb7  about 1.3 GB");
     }
     return action;
 }

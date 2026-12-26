@@ -37,7 +37,13 @@ It is in beta. Expect bugs, and please report them.
 
 The recommended column is what the game has been played on: a gaming laptop with the hardware listed, plus a desktop with an AMD processor and graphics card. The minimum column is an estimate and hasn't been tested on that hardware yet. If you run it on something weaker, tell us how it went.
 
-ARM processors (Windows on ARM, Apple Silicon) aren't supported yet. Linux and macOS builds are planned.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:47ff016f39f3c4824dd06fc4963ec54ca1af5995e99a1463d9aebf44e8f29d72 -->
+
+Windows is the existing release platform. Experimental source builds for Linux, macOS, and iOS (arm64) are described in [Apple builds and crossplay](docs/APPLE_BUILDS.md). The iOS workflow produces an unsigned IPA for build verification.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Installing
 

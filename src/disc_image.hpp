@@ -25,12 +25,15 @@ std::string encryptedDiscId(const std::filesystem::path& file);
 
 class RvzReader {
 public:
+    // Rejects truncated/oversized metadata before allocation. Importer resource
+    // limits: 9 GiB disc, 32 MiB chunks, 128 MiB encoded/decoded group buffers.
     bool open(const std::filesystem::path& file, std::string& err);
     // Selects the game's data partition (the one whose boot.bin starts with `gameId`, or the
     // largest when gameId is empty).
     bool selectPartition(const std::string& gameId, std::string& err);
     // Reads partition data at a logical offset (no hash blocks).
     bool read(std::uint64_t offset, void* dst, std::uint64_t size, std::string& err);
+    std::uint64_t partitionSize() const;  // logical bytes; zero until selected
     std::string gameId() const;  // from the disc header
 
 private:
@@ -48,6 +51,7 @@ private:
     bool decompress(const std::uint8_t* src, std::size_t srcSize, std::uint8_t* dst, std::size_t dstCap, std::size_t& outSize, std::string& err) const;
 
     std::ifstream mFile;
+    std::uint64_t mFileSize = 0;
     std::uint32_t mCompression = 0, mChunkSize = 0;
     std::uint8_t mDiscHead[0x80] = {};
     std::vector<Partition> mPartitions;
@@ -60,6 +64,8 @@ private:
 
 // Extracts the game to outRoot. expectedDolSha1 (if not empty) is checked before anything is
 // written, and main.dol is written last, so an interrupted extraction doesn't look complete.
+// Individual files are streamed; DOL/FST/apploader metadata is limited to
+// 128/64/16 MiB respectively and checked against the selected partition first.
 // progress(done, total, currentFile) is called after each file.
 bool extractRvz(const std::filesystem::path& file, const std::filesystem::path& outRoot, const std::string& gameId, const std::string& expectedDolSha1,
                 const std::function<void(std::size_t, std::size_t, const std::string&)>& progress, std::string& err);

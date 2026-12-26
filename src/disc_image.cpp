@@ -23,6 +23,18 @@ constexpr u32 kSectorData = 0x7C00;    // user data in a Wii sector (0x400 of ha
 constexpr u32 kSectorTotal = 0x8000;
 constexpr u32 kWiiGroupTotal = 0x200000;  // a Wii hash group: 64 sectors
 constexpr u32 kExceptionSize = 22;
+// Resource limits for this importer, not sizes trusted from the image. These
+// accommodate a dual-layer Wii disc and Dolphin's usual block sizes, while
+// bounding every metadata allocation independently of the host's address space.
+constexpr u64 kMaxDiscBytes = 9ull << 30;
+constexpr u32 kMaxChunkSize = 32u << 20;
+constexpr u32 kMaxGroupBuffer = 128u << 20;
+constexpr u32 kMaxGroups = kMaxDiscBytes / kSectorTotal + 128;
+constexpr u64 kMaxDolSize = 128ull << 20;  // more than Wii MEM1 + MEM2
+constexpr u64 kMaxFstSize = 64ull << 20;
+constexpr u64 kMaxApploaderSize = 16ull << 20;
+
+bool within(u64 offset, u64 size, u64 end) { return offset <= end && size <= end - offset; }
 
 u32 be32(const u8* p) { return (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3]; }
 u64 be64(const u8* p) { return (u64(be32(p)) << 32) | be32(p + 4); }
@@ -112,11 +124,24 @@ std::string encryptedDiscId(const fs::path& file) {
 }
 
 bool RvzReader::open(const fs::path& file, std::string& err) {
+    mFile.close();
+    mFile.clear();
+    mPartitions.clear();
+    mGroups.clear();
+    mPartition = -1;
+    mCachedGroup = -1;
     mFile.open(file, std::ios::binary);
     if (!mFile) {
         err = "Cannot open " + file.string();
         return false;
     }
+    mFile.seekg(0, std::ios::end);
+    const auto fileEnd = mFile.tellg();
+    if (fileEnd < 0) {
+        err = "Cannot determine RVZ file size";
+        return false;
+    }
+    mFileSize = static_cast<u64>(fileEnd);
     u8 head[0x48];
     if (!readAt(mFile, 0, head, sizeof(head)) || std::memcmp(head, "RVZ\x01", 4) != 0) {
         // A plain ISO (disc ID at 0, Wii magic at 0x18) or a WBFS file (disc header at 0x200):
@@ -137,8 +162,12 @@ bool RvzReader::open(const fs::path& file, std::string& err) {
         return false;
     }
     const u32 discSize = be32(head + 0x0C);
-    std::vector<u8> disc(std::max<u32>(discSize, 0xDC));
-    if (discSize < 0xDC || !readAt(mFile, 0x48, disc.data(), discSize)) {
+    if (discSize < 0xDC || discSize > 0x10000 || !within(0x48, discSize, mFileSize)) {
+        err = "Damaged or oversized RVZ header";
+        return false;
+    }
+    std::vector<u8> disc(discSize);
+    if (!readAt(mFile, 0x48, disc.data(), discSize)) {
         err = "Damaged RVZ header";
         return false;
     }
@@ -152,7 +181,7 @@ bool RvzReader::open(const fs::path& file, std::string& err) {
         err = "This RVZ uses a compression method Cosmic Co-op can't read. Convert it in Dolphin with Zstandard compression.";
         return false;
     }
-    if (mChunkSize < kSectorTotal || mChunkSize % kSectorTotal) {
+    if (mChunkSize < kSectorTotal || mChunkSize > kMaxChunkSize || mChunkSize % kSectorTotal) {
         err = "Unsupported RVZ block size";
         return false;
     }
@@ -161,7 +190,8 @@ bool RvzReader::open(const fs::path& file, std::string& err) {
     // Partition table (never compressed).
     const u32 numParts = be32(disc.data() + 0x90), partEntry = be32(disc.data() + 0x94);
     const u64 partOff = be64(disc.data() + 0x98);
-    if (partEntry < 48 || numParts > 64) {
+    if (partEntry < 48 || partEntry > 0x1000 || numParts > 64 ||
+        !within(partOff, u64(numParts) * partEntry, mFileSize)) {
         err = "Damaged RVZ partition table";
         return false;
     }
@@ -183,6 +213,11 @@ bool RvzReader::open(const fs::path& file, std::string& err) {
     // Group table (compressed with the disc's method).
     const u32 numGroups = be32(disc.data() + 0xC4), groupTableSize = be32(disc.data() + 0xD0);
     const u64 groupOff = be64(disc.data() + 0xC8);
+    if (numGroups > kMaxGroups || groupTableSize > u64(kMaxGroups) * 12 + (1u << 20) ||
+        !within(groupOff, groupTableSize, mFileSize)) {
+        err = "Damaged or oversized RVZ group table";
+        return false;
+    }
     std::vector<u8> in(groupTableSize), table(u64(numGroups) * 12);
     if (!readAt(mFile, groupOff, in.data(), in.size())) {
         err = "Cannot read the RVZ group table";
@@ -193,7 +228,7 @@ bool RvzReader::open(const fs::path& file, std::string& err) {
             err = "Damaged RVZ group table";
             return false;
         }
-        std::memcpy(table.data(), in.data(), table.size());
+        if (!table.empty()) std::memcpy(table.data(), in.data(), table.size());
     } else {
         std::size_t n = 0;
         if (!decompress(in.data(), in.size(), table.data(), table.size(), n, err)) return false;
@@ -206,6 +241,18 @@ bool RvzReader::open(const fs::path& file, std::string& err) {
     for (u32 i = 0; i < numGroups; i++) {
         const u8* e = table.data() + u64(i) * 12;
         mGroups[i] = {be32(e), be32(e + 4), be32(e + 8)};
+    }
+    for (const auto& part : mPartitions) {
+        u64 sectors = 0;
+        for (const auto& pd : part.data) {
+            sectors += pd.numSectors;
+            const u64 required = (u64(pd.numSectors) + mChunkSize / kSectorTotal - 1) / (mChunkSize / kSectorTotal);
+            if (sectors > kMaxDiscBytes / kSectorTotal || pd.numGroups != required ||
+                !within(pd.groupIndex, pd.numGroups, mGroups.size())) {
+                err = "Damaged RVZ partition extent";
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -249,14 +296,25 @@ bool RvzReader::selectPartition(const std::string& gameId, std::string& err) {
 }
 
 bool RvzReader::loadGroup(u32 tableIndex, u32 outSize, u32 exceptionLists, u64 dataOffset, std::string& err) {
+    mCachedGroup = -1;  // a failed load must not leave another group's cache marked valid
     if (tableIndex >= mGroups.size()) {
         err = "RVZ group out of range";
         return false;
     }
-    mCached.assign(outSize, 0);
     const Group& g = mGroups[tableIndex];
     const u32 stored = g.dataSize & 0x7FFFFFFF;
     const bool compressed = (g.dataSize >> 31) != 0;
+    // Worst-case exception lists have a 16-bit entry count. Packed payload
+    // length and compressed input length are separate, independently bounded.
+    const u64 decodedCap = u64(exceptionLists) * (2 + 65535ull * kExceptionSize) + 3 +
+                           (g.packedSize ? g.packedSize : outSize);
+    if (outSize > kMaxChunkSize || stored > kMaxGroupBuffer || g.packedSize > kMaxGroupBuffer ||
+        u64(outSize) + stored + (compressed ? decodedCap : 0) > kMaxGroupBuffer ||
+        decodedCap > kMaxGroupBuffer || !within(u64(g.offsetWords) << 2, stored, mFileSize)) {
+        err = "Damaged or oversized RVZ group";
+        return false;
+    }
+    mCached.assign(outSize, 0);
     if (stored == 0) {
         mCachedGroup = tableIndex;
         return true;  // an all-zero group
@@ -269,7 +327,7 @@ bool RvzReader::loadGroup(u32 tableIndex, u32 outSize, u32 exceptionLists, u64 d
     const u8* data = mInput.data();
     std::size_t size = stored;
     if (compressed) {
-        mDecoded.resize(std::size_t(mChunkSize) * 2 + g.packedSize + (1u << 20));
+        mDecoded.resize(static_cast<std::size_t>(decodedCap));
         if (!decompress(mInput.data(), stored, mDecoded.data(), mDecoded.size(), size, err)) return false;
         data = mDecoded.data();
     }
@@ -296,13 +354,17 @@ bool RvzReader::loadGroup(u32 tableIndex, u32 outSize, u32 exceptionLists, u64 d
     } else {
         // Packed runs: a big-endian length (top bit: generated junk, followed by its seed).
         u64 at = 0;
-        const std::size_t packedEnd = std::min<std::size_t>(size, pos + g.packedSize);
+        if (g.packedSize > size - pos) {
+            err = "Damaged RVZ packed data";
+            return false;
+        }
+        const std::size_t packedEnd = pos + g.packedSize;
         while (pos + 4 <= packedEnd && at < outSize) {
             const u32 word = be32(data + pos);
             pos += 4;
             const u32 len = word & 0x7FFFFFFF;
             if (word >> 31) {
-                if (pos + 68 > size || at + len > outSize) {
+                if (pos + 68 > packedEnd || at + len > outSize) {
                     err = "Damaged RVZ packed data";
                     return false;
                 }
@@ -311,7 +373,7 @@ bool RvzReader::loadGroup(u32 tableIndex, u32 outSize, u32 exceptionLists, u64 d
                 junk.skip((dataOffset + at) % kSectorTotal);
                 junk.generate(mCached.data() + at, len);
             } else {
-                if (pos + len > size || at + len > outSize) {
+                if (pos + len > packedEnd || at + len > outSize) {
                     err = "Damaged RVZ packed data";
                     return false;
                 }
@@ -320,14 +382,28 @@ bool RvzReader::loadGroup(u32 tableIndex, u32 outSize, u32 exceptionLists, u64 d
             }
             at += len;
         }
+        if (at != outSize || pos != packedEnd) {
+            err = "Incomplete RVZ packed data";
+            return false;
+        }
     }
     mCachedGroup = tableIndex;
     return true;
 }
 
+u64 RvzReader::partitionSize() const {
+    if (mPartition < 0) return 0;
+    const auto& part = mPartitions[mPartition];
+    return (u64(part.data[0].numSectors) + part.data[1].numSectors) * kSectorData;
+}
+
 bool RvzReader::read(u64 offset, void* dst, u64 size, std::string& err) {
     if (mPartition < 0) {
         err = "No RVZ partition selected";
+        return false;
+    }
+    if (!within(offset, size, partitionSize())) {
+        err = "Read past the end of the RVZ partition";
         return false;
     }
     const Partition& part = mPartitions[mPartition];
@@ -375,7 +451,14 @@ bool extractRvz(const fs::path& file, const fs::path& outRoot, const std::string
     u8 dolHead[0x100];
     if (!r.read(dolOff, dolHead, sizeof(dolHead), err)) return false;
     u64 dolSize = 0x100;
-    for (int i = 0; i < 18; i++) dolSize = std::max<u64>(dolSize, u64(be32(dolHead + i * 4)) + be32(dolHead + 0x90 + i * 4));
+    for (int i = 0; i < 18; i++) {
+        const u32 size = be32(dolHead + 0x90 + i * 4);
+        if (size) dolSize = std::max<u64>(dolSize, u64(be32(dolHead + i * 4)) + size);
+    }
+    if (dolSize > kMaxDolSize || !within(dolOff, dolSize, r.partitionSize())) {
+        err = "Damaged or oversized main.dol";
+        return false;
+    }
     std::vector<u8> dol(dolSize);
     if (!r.read(dolOff, dol.data(), dol.size(), err)) return false;
     if (!expectedDolSha1.empty()) {
@@ -386,15 +469,24 @@ bool extractRvz(const fs::path& file, const fs::path& outRoot, const std::string
         }
     }
 
-    std::vector<u8> fst(fstSize);
-    if (fstSize < 12 || !r.read(fstOff, fst.data(), fst.size(), err)) {
+    if (fstSize < 12 || fstSize > kMaxFstSize || !within(fstOff, fstSize, r.partitionSize())) {
+        err = "Damaged or oversized file table";
+        return false;
+    }
+    std::vector<u8> fst(static_cast<std::size_t>(fstSize));
+    if (!r.read(fstOff, fst.data(), fst.size(), err)) {
         if (err.empty()) err = "Damaged file table";
         return false;
     }
     u8 bi2[0x2000];
     u8 appHead[0x20];
     if (!r.read(0x440, bi2, sizeof(bi2), err) || !r.read(0x2440, appHead, sizeof(appHead), err)) return false;
-    std::vector<u8> apploader(0x20 + u64(be32(appHead + 0x14)) + be32(appHead + 0x18));
+    const u64 appSize = 0x20 + u64(be32(appHead + 0x14)) + be32(appHead + 0x18);
+    if (appSize > kMaxApploaderSize || !within(0x2440, appSize, r.partitionSize())) {
+        err = "Damaged or oversized apploader";
+        return false;
+    }
+    std::vector<u8> apploader(static_cast<std::size_t>(appSize));
     if (!r.read(0x2440, apploader.data(), apploader.size(), err)) return false;
 
     std::error_code ec;
@@ -402,6 +494,7 @@ bool extractRvz(const fs::path& file, const fs::path& outRoot, const std::string
         fs::create_directories(p.parent_path(), ec);
         std::ofstream f(p, std::ios::binary | std::ios::trunc);
         f.write(static_cast<const char*>(data), static_cast<std::streamsize>(n));
+        f.close();  // detect buffered/close failures before declaring completion
         if (!f) {
             err = "Cannot write " + p.string();
             return false;
@@ -418,15 +511,19 @@ bool extractRvz(const fs::path& file, const fs::path& outRoot, const std::string
     // Walk the FST: 12-byte entries, then the name table.
     const u32 count = be32(fst.data() + 8);
     const std::size_t names = u64(count) * 12;
-    if (names > fst.size()) {
+    if (count == 0 || fst[0] != 1 || names > fst.size()) {
         err = "Damaged file table";
         return false;
     }
     std::size_t total = 0, done = 0;
     for (u32 i = 1; i < count; i++) total += fst[i * 12] == 0;
     std::vector<std::pair<u32, fs::path>> dirs{{count, outRoot / "files"}};
-    std::vector<u8> buf;
+    std::vector<u8> buf(1u << 20);  // stream files; never allocate a file-table-supplied size
     fs::create_directories(outRoot / "files", ec);
+    if (ec) {
+        err = "Cannot create extracted files directory: " + ec.message();
+        return false;
+    }
     for (u32 i = 1; i < count; i++) {
         while (dirs.size() > 1 && i >= dirs.back().first) dirs.pop_back();
         const u8* e = fst.data() + std::size_t(i) * 12;
@@ -436,23 +533,43 @@ bool extractRvz(const fs::path& file, const fs::path& outRoot, const std::string
             return false;
         }
         const std::string name(reinterpret_cast<const char*>(&fst[nameAt]), strnlen(reinterpret_cast<const char*>(&fst[nameAt]), fst.size() - nameAt));
-        if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos) {
+        if (name.size() == fst.size() - nameAt || name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos) {
             err = "Unsafe file name in the disc's file table";
             return false;
         }
         if (e[0]) {
-            dirs.push_back({be32(e + 8), dirs.back().second / name});
+            const u32 end = be32(e + 8);
+            if (e[0] != 1 || end <= i || end > dirs.back().first || dirs.size() >= 128) {
+                err = "Damaged file table directory";
+                return false;
+            }
+            dirs.push_back({end, dirs.back().second / name});
             fs::create_directories(dirs.back().second, ec);
+            if (ec) {
+                err = "Cannot create extracted directory: " + ec.message();
+                return false;
+            }
             continue;
         }
         const u64 off = u64(be32(e + 4)) << 2;
         const u32 size = be32(e + 8);
-        buf.resize(size);
-        if (size && !r.read(off, buf.data(), size, err)) {
-            err = name + ": " + err;
+        if (!within(off, size, r.partitionSize())) {
+            err = name + ": file extent exceeds the RVZ partition";
             return false;
         }
-        if (!write(dirs.back().second / name, buf.data(), size)) return false;
+        const fs::path path = dirs.back().second / name;
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        for (u64 at = 0; at < size && f;) {
+            const auto n = static_cast<std::size_t>(std::min<u64>(size - at, buf.size()));
+            if (!r.read(off + at, buf.data(), n, err)) return false;
+            f.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(n));
+            at += n;
+        }
+        f.close();
+        if (!f) {
+            err = "Cannot write " + path.string();
+            return false;
+        }
         done++;
         if (progress) progress(done, total, name);
     }

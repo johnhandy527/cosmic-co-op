@@ -1175,8 +1175,8 @@ void CoopNet::poll() {
     // players silent for a long time (the host relays a leave; a direct timeout is a backstop)
     for (CoopRemote& r : mRemotes)
         if (r.info.present && !r.states.empty() && nowNs() - r.lastHeardNs > 3000000000ull) r.states.clear(), r.playTick = -1, r.sounds.clear(), r.soundStarted = false;
-    static u64 lastPublish = 0;
-    if (!cmds.empty() || nowNs() - lastPublish > 250000000ull) publish(), lastPublish = nowNs();
+    const u64 publishAt = nowNs();
+    if (!cmds.empty() || publishAt - mLastPublishNs > 250000000ull) publish(), mLastPublishNs = publishAt;
 }
 
 void CoopNet::takeSounds(u8 id, std::vector<CoopSound>& out) {
