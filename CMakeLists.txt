@@ -372,7 +372,7 @@ set(G2C_DATA_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/data/coop_sync_bosses.txt")
 if(G2C_IOS)
     target_sources(Galaxy2Coop PRIVATE ${G2C_DATA_FILES})
-    set_source_files_properties(${G2C_DATA_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/data")
+    set_source_files_properties(${G2C_DATA_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION "data")
 else()
     add_custom_command(TARGET Galaxy2Coop POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Galaxy2Coop>/data"
