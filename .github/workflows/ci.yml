@@ -36,6 +36,11 @@ jobs:
             cat "$RUNNER_TEMP/coop-relay.log"
           }
           trap cleanup EXIT
-          sleep 1
-          kill -0 "$relay_pid"
+          # Wait until the relay has bound its UDP port, up to 10 seconds.
+          for _ in $(seq 1 50); do
+            kill -0 "$relay_pid"
+            if ss -lun | grep -q '127.0.0.1:27016 '; then break; fi
+            sleep 0.2
+          done
+          ss -lun | grep -q '127.0.0.1:27016 '
           python3 tools/coop_relay/test_relay.py --room-timeout 3 --pair-timeout 3
