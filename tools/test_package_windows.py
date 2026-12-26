@@ -23,8 +23,41 @@ class WindowsPackageTest(unittest.TestCase):
                 source = source.split("  windows-x64-desktop:", 1)[1]
             values = re.findall(r"-DG2C_DEFAULT_RELAY_SERVER=([^\s\"']+)", source)
             self.assertEqual(len(values), 1, f"{filename}: expected one explicit default relay")
+            if filename == "ios-port-core.yml":
+                self.assertIn(f'"-DG2C_DEFAULT_RELAY_SERVER={values[0]}"', source,
+                              "Quote the full argument: PowerShell can split a dotted value")
             defaults.append(values[0])
         self.assertEqual(len(set(defaults)), 1, f"Download relay defaults disagree: {defaults}")
+
+    def test_relay_cache_rejects_shell_truncation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflows = root / ".github/workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "ios-port-core.yml").write_text(
+                '  windows-x64-desktop:\n'
+                '    run: cmake "-DG2C_DEFAULT_RELAY_SERVER=rooms.example.org:27016"\n')
+            build = root / "build"
+            build.mkdir()
+            cache = build / "CMakeCache.txt"
+            for value in ("rooms", ""):
+                cache.write_text(f"G2C_DEFAULT_RELAY_SERVER:STRING={value}\n")
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    package.check_relay_configuration(root, build)
+            cache.write_text("G2C_DEFAULT_RELAY_SERVER:STRING=rooms.example.org:27016\n")
+            package.check_relay_configuration(root, build)
+
+    def test_relay_binary_rejects_truncated_or_extended_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            exe = output / "Galaxy2Coop.exe"
+            expected = "rooms.example.org:27016"
+            for content in (b"rooms\0", expected.encode() + b".invalid\0"):
+                exe.write_bytes(content)
+                with self.subTest(content=content), self.assertRaises(ValueError):
+                    package.check_relay_binary(output, expected)
+            exe.write_bytes(b"prefix\0" + expected.encode() + b"\0")
+            package.check_relay_binary(output, expected)
 
     def test_stage_excludes_all_unlisted_content(self):
         with tempfile.TemporaryDirectory() as tmp:

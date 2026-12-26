@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -16,6 +17,28 @@ LICENSES = {
     "zstd": "LICENSE",
     "xbyak": "COPYRIGHT",
 }
+
+
+def check_relay_configuration(root, build):
+    source = (root / ".github/workflows/ios-port-core.yml").read_text()
+    windows = source.split("  windows-x64-desktop:", 1)[1]
+    values = re.findall(r"-DG2C_DEFAULT_RELAY_SERVER=([^\s\"']+)", windows)
+    if len(values) != 1:
+        raise ValueError("Windows workflow must name one explicit default room server")
+    cache = (build / "CMakeCache.txt").read_text()
+    configured = re.search(r"^G2C_DEFAULT_RELAY_SERVER:[^=]+=(.*)$", cache, re.MULTILINE)
+    if not configured or configured.group(1) != values[0]:
+        actual = configured.group(1) if configured else "<missing>"
+        raise ValueError(f"Configured relay {actual!r} differs from {values[0]!r}. "
+                         "Quote the entire -DG2C_DEFAULT_RELAY_SERVER=... argument.")
+    print(f"Default room server verified in CMakeCache: {values[0]}", flush=True)
+    return values[0]
+
+
+def check_relay_binary(output, expected):
+    if expected.encode("ascii") + b"\0" not in (output / "Galaxy2Coop.exe").read_bytes():
+        raise ValueError(f"Staged executable does not contain the expected relay {expected!r}")
+    print(f"Default room server verified in staged executable: {expected}", flush=True)
 
 
 def imported_dlls(path):
@@ -163,7 +186,9 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     output = args.output.resolve()
+    expected_relay = check_relay_configuration(root, args.build.resolve())
     stage(root, args.build.resolve(), output)
+    check_relay_binary(output, expected_relay)
     check_bundle(output)
 
 
