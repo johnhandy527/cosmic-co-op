@@ -12,8 +12,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # The guest CPU is deliberately buildable without SDL, networking, graphics, or desktop services.
 # xbyak emits x86-64 machine code; every other architecture uses the interpreter-only backend.
 set(G2C_PPC_JIT_DEFAULT OFF)
+set(G2C_PPC_JIT_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+# On Apple the host processor does not necessarily describe the target slices.
+# A universal binary must use the interpreter in every slice.
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    set(G2C_PPC_JIT_ARCH "${CMAKE_OSX_ARCHITECTURES}")
+endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
-   (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR
+   (G2C_PPC_JIT_ARCH MATCHES "^(x86_64|AMD64|amd64)$" OR
     (MSVC AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64")))
     set(G2C_PPC_JIT_DEFAULT ON)
 endif()

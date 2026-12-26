@@ -29,6 +29,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check architecture selection and shader command safety
+        run: python tools/test_build_configuration.py -v
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
