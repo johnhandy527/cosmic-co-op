@@ -12,6 +12,9 @@ on:
       - 'runtime/**'
       - 'src/**'
       - 'tools/build_metal.py'
+      - 'tools/install_spirv_cross.sh'
+      - 'tools/test_build_configuration.py'
+      - 'tools/import_regression_test.*'
       - 'tools/package_ios.sh'
       - 'tools/coop_net_test.cpp'
 
@@ -42,7 +45,9 @@ jobs:
           CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" bash tools/import_regression_test.sh
       - name: Install macOS build dependencies
         if: runner.os == 'macOS'
-        run: brew install spirv-cross
+        run: |
+          bash tools/install_spirv_cross.sh "$RUNNER_TEMP/spirv-cross-build" "$RUNNER_TEMP/spirv-cross"
+          echo "$RUNNER_TEMP/spirv-cross/bin" >> "$GITHUB_PATH"
       - name: Configure
         shell: bash
         run: |

@@ -13,6 +13,7 @@ on:
       - 'runtime/**'
       - 'src/**'
       - 'tools/build_metal.py'
+      - 'tools/install_spirv_cross.sh'
       - 'tools/package_ios.sh'
       - 'tools/coop_net_test.cpp'
 
@@ -23,7 +24,7 @@ jobs:
   ios-ipa:
     name: iOS unsigned IPA (Xcode)
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -43,7 +44,9 @@ jobs:
           fi
       - name: Install shader translator and check Apple SDK
         run: |
-          brew install spirv-cross
+          bash tools/install_spirv_cross.sh "$RUNNER_TEMP/spirv-cross-build" "$RUNNER_TEMP/spirv-cross"
+          echo "$RUNNER_TEMP/spirv-cross/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/spirv-cross/bin/spirv-cross" --revision
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --find metal
       - name: Configure device build

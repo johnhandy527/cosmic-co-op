@@ -38,11 +38,12 @@ The **iOS IPA packaging** workflow builds the iOS app with Xcode 26.3 on the sta
 
 <!-- coderabbit-ai-generated-section:v1:b7ecda294914f3261fc911012375ff2bee3d8e2c987307ab4e2c407f29e70313 -->
 
-To repeat the probe locally on a Mac with Xcode 26.3, the iOS SDK, CMake 3.24+, Python 3, and Homebrew:
+To repeat the probe locally on a Mac with Xcode 26.3, the iOS SDK, CMake 3.24+, Python 3, Git, and a C++ compiler:
 
 ```bash
-brew install spirv-cross
 export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+bash tools/install_spirv_cross.sh build/spirv-cross "$PWD/build/spirv-cross-install"
+export PATH="$PWD/build/spirv-cross-install/bin:$PATH"
 cmake -S . -B build/ios -G Xcode \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
@@ -60,13 +61,15 @@ bash tools/package_ios.sh "$(find build/ios/app -type d -name Galaxy2Coop.app -p
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+The workflows build a pinned SPIRV-Cross revision using the runner's existing CMake. Homebrew no longer supplies bottles for Intel macOS; installing its current formula can rebuild CMake itself and consume most of the job before the app build starts. The iOS job permits 60 minutes for the cold source build and Xcode configure/build, without changing the required OS or Xcode versions.
+
 For device testing, generate a separate Xcode build with signing enabled, a bundle ID you control (`G2C_IOS_BUNDLE_ID`), and your development team. The probe targets arm64 iPhones and iPads running iOS/iPadOS 16 or later. Rendering uses Metal and guest code uses the PowerPC interpreter. Play with a paired game controller; menu touch and text entry use the system. Device performance and gameplay still need verification.
 
 Launch the signed app once, then open **Files > On My iPhone/iPad > Cosmic Co-op**. Copy your own USA SB4E01 disc image there as `game.rvz`; return to the app and tap **Import game.rvz**. Alternatively, copy your extracted disc as a folder named `game_data` with `sys` and `files` directly inside it, then relaunch. The workflow never takes a game image or bundles lifted game code.
 
 ## Build and check desktop clients
 
-Windows uses the [existing build instructions](../README.md#building-from-source). For macOS, install Xcode and `spirv-cross` via Homebrew. For Linux, install the C++ toolchain, CMake, Python 3, SDL build dependencies for X11 or Wayland, and a Vulkan driver for play. Use `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` on macOS.
+Windows uses the [existing build instructions](../README.md#building-from-source). For macOS, install Xcode and build `spirv-cross` with the helper above. For Linux, install the C++ toolchain, CMake, Python 3, SDL build dependencies for X11 or Wayland, and a Vulkan driver for play. Use `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` on macOS.
 
 ```bash
 cmake -S . -B build/desktop -DCMAKE_BUILD_TYPE=Release \
