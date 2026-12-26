@@ -1,0 +1,41 @@
+name: Relay CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  relay-self-test:
+    name: Co-op relay self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build standalone relay
+        run: |
+          cmake -S tools/coop_relay -B build/coop_relay -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/coop_relay --parallel 2
+
+      - name: Run relay self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          build/coop_relay/coop_relay --bind 127.0.0.1 --room-timeout 3 --pair-timeout 3 > "$RUNNER_TEMP/coop-relay.log" 2>&1 &
+          relay_pid=$!
+          cleanup() {
+            kill "$relay_pid" 2>/dev/null || true
+            wait "$relay_pid" 2>/dev/null || true
+            cat "$RUNNER_TEMP/coop-relay.log"
+          }
+          trap cleanup EXIT
+          sleep 1
+          kill -0 "$relay_pid"
+          python3 tools/coop_relay/test_relay.py --room-timeout 3 --pair-timeout 3
