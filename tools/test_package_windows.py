@@ -1,5 +1,6 @@
 """Disc-free tests of the Windows artifact staging and dependency guard."""
 import importlib.util
+import hashlib
 from pathlib import Path
 import struct
 import tempfile
@@ -34,8 +35,13 @@ class WindowsPackageTest(unittest.TestCase):
                         *(f"data/{n}" for n in package.METADATA),
                         *(f"licenses/{d}-{n}" for d, n in package.LICENSES.items())}
             self.assertEqual(names, expected)
-            self.assertEqual(len((output / "SHA256SUMS.txt").read_text().splitlines()),
-                             len(expected) - 1)
+            manifest = (output / "SHA256SUMS.txt").read_text().splitlines()
+            self.assertEqual(len(manifest), len(expected) - 1)
+            entries = [line.split("  ", 1) for line in manifest]
+            self.assertEqual({name for _, name in entries},
+                             expected - {"SHA256SUMS.txt"})
+            for digest, name in entries:
+                self.assertEqual(digest, hashlib.sha256((output / name).read_bytes()).hexdigest())
             with self.assertRaises(ValueError):
                 package.stage(root, root / "build", output)
 

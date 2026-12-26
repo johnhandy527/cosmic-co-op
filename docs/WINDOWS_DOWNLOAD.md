@@ -32,6 +32,11 @@ after import, it loads your DOL at runtime and uses the PPC JIT/interpreter.
 Optional dxcompiler.dll is not bundled; Vulkan can use the built-in shaders.
 Optional character packs and some decorative art are not included.
 
+This import-test build keeps the desktop job's local room-server default
+(127.0.0.1:27016). Room codes/public rooms do not connect to an Internet relay
+out of the box. For online tests, configure your chosen relay in the
+co-op panel's "Room server" field, or run your own local room server.
+
 CI checks this exact folder from a separate temporary directory with only
 Windows on PATH: the CPU self-test passes, an invented RVZ extracts correctly,
 and the production importer rejects its fake DOL. These checks are NOT a real-disc

@@ -74,3 +74,4 @@ jobs:
           path: dist/cosmic-co-op-windows-x64/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
