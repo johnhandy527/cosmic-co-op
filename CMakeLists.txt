@@ -56,6 +56,20 @@ if(G2C_ENABLE_PPC_JIT)
 else()
     target_compile_definitions(g2c_guest_cpu PUBLIC G2C_HAS_PPC_JIT=0)
 endif()
+# Disc-free self-tests that need neither SDL nor game data: the PowerPC interpreter's known answers,
+# random-instruction digest and micro-benchmark (tools/interp_selftest.cpp), and the audio time-stretch
+# (tools/audio_stretch_test.cpp). CTests interp-selftest and audio-stretch; they build in the
+# guest-CPU-only configuration too.
+option(G2C_SELF_TESTS "Build the disc-free interpreter and audio self-tests" OFF)
+if(G2C_SELF_TESTS AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    enable_testing()
+    add_executable(g2c_interp_selftest tools/interp_selftest.cpp)
+    target_link_libraries(g2c_interp_selftest PRIVATE g2c_guest_cpu)
+    add_test(NAME interp-selftest COMMAND g2c_interp_selftest --cases 50000)
+    add_executable(g2c_audio_stretch_test tools/audio_stretch_test.cpp runtime/audio_stretch.cpp)
+    target_include_directories(g2c_audio_stretch_test PRIVATE runtime)
+    add_test(NAME audio-stretch COMMAND g2c_audio_stretch_test)
+endif()
 if(G2C_BUILD_GUEST_CPU_ONLY)
     message(STATUS "Galaxy2Coop: configuring the SDL-free guest CPU/interpreter target only")
     return()
@@ -147,6 +161,13 @@ execute_process(COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools
 if(NOT G2C_SDL_VK_PATCH_RESULT EQUAL 0)
     message(FATAL_ERROR "patching SDL's Vulkan backend failed")
 endif()
+# And its Metal backend: an optional minimum time on screen per picture, which iOS uses to present a
+# steady 60 FPS on 120 Hz (ProMotion) displays. See tools/patch_sdl_metal.py.
+execute_process(COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_sdl_metal.py" "${sdl3_SOURCE_DIR}"
+                RESULT_VARIABLE G2C_SDL_MTL_PATCH_RESULT)
+if(NOT G2C_SDL_MTL_PATCH_RESULT EQUAL 0)
+    message(FATAL_ERROR "patching SDL's Metal backend failed")
+endif()
 add_subdirectory(${sdl3_SOURCE_DIR} ${sdl3_BINARY_DIR})
 FetchContent_MakeAvailable(imgui)
 
@@ -195,6 +216,7 @@ add_library(g2c_runtime STATIC
     runtime/voice_pack.cpp
     runtime/mods.cpp
     runtime/host_perf.cpp
+    runtime/audio_stretch.cpp
     runtime/critical.cpp
     runtime/sampler.cpp
     runtime/hle/ios.cpp

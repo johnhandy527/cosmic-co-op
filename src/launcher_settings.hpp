@@ -38,7 +38,7 @@ inline constexpr int kPartyHideMin = 10, kPartyHideMax = 120, kPartySeekMin = 60
 enum class WindowMode { Windowed = 0, Borderless = 1, Fullscreen = 2 };
 
 struct LauncherSettings {
-    static constexpr int kDefaultsVersion = 4;  // see load(): older files get the newer defaults once
+    static constexpr int kDefaultsVersion = 5;  // see load(): older files get the newer defaults once
     bool checkUpdates = true;     // look for a newer release at startup
     bool playIntro = true;        // play the title fly-in on startup
     bool showLogo = true;         // show the Cosmic Co-op title logo (patched TitleLogo layout)
@@ -67,7 +67,11 @@ struct LauncherSettings {
     // Internal resolution: "auto" draws as many pixels as the picture takes in the window, or
     // the picture's height in lines: "480p" (the Wii's own 640x528), "720p", "1080p", "1440p" or
     // "4k". Wider shapes widen it so pixels stay square. (Older settings' "1x" to "4x" are read as the nearest.)
-    std::string resolution = "auto";
+    // iOS starts at 720p (kDefaultResolution): "auto" there means up to 4x the Wii's lines on an iPad's
+    // panel, and its adaptive step-down reacts to a slow guest CPU (the interpreter) as if the GPU were
+    // the problem, so the picture sharpness swung for no gain. The setting still offers every choice.
+    static const char* const kDefaultResolution;
+    std::string resolution = kDefaultResolution;
     bool gyroPointer = true;      // aim the pointer by turning a gamepad that has a gyroscope
     bool tiltStickOverride = true;  // steer the Rolling Ball and Fluzzard with the stick instead of remote tilt
     bool skipRideTutorials = true;  // skip the Rolling Ball and Fluzzard tutorials (they teach remote tilting)

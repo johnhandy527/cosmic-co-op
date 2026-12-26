@@ -3,6 +3,7 @@
 #include "profile.hpp"
 #include "gx/worker.hpp"
 #include "hle/dsp_mixer.hpp"
+#include "audio_stretch.hpp"
 
 #include <SDL3/SDL_audio.h>
 
@@ -209,7 +210,9 @@ public:
     // queued, and the milliseconds of silence that filled the shortfall: gaps you can hear),
     // milliseconds dropped because the queue was full, queue depth range (ms) and the playback
     // rate correction range. Read from another thread; for tests.
-    struct AudioStats { u32 dry = 0; double shortMs = 0, droppedMs = 0, minQueuedMs = 0, maxQueuedMs = 0, minRatio = 1, maxRatio = 1; bool open = false; };
+    // minTempo: the slowest time-stretch tempo used (1 = none; audio_stretch.hpp); guestAudioSpeed: how fast the
+    // game made its audio, against real time (1 = full speed), as last measured.
+    struct AudioStats { u32 dry = 0; double shortMs = 0, droppedMs = 0, minQueuedMs = 0, maxQueuedMs = 0, minRatio = 1, maxRatio = 1, minTempo = 1, guestAudioSpeed = 1; bool open = false; };
     AudioStats takeAudioStats();
     // Settings > Gameplay choices (runtime/qol.hpp), updated live by the frontend.
     struct QolValues {
@@ -622,6 +625,13 @@ private:
     AudioStats mAudioStats;
     std::atomic<u32> mAudioShortEvents{0};
     std::atomic<bool> mAudioStarved{false};  // the device ran short since the last check
+    // Time-stretch while the game makes its audio slower than real time (on by default on iOS, where the
+    // interpreter often can't hold full speed; G2C_AUDIO_STRETCH=1/0 turns it on or off anywhere).
+    AudioStretch mStretch;
+    bool mStretchAllowed = false;
+    std::vector<s16> mStretchOut;
+    u64 mAudioSpeedT0 = 0, mAudioSpeedFrames = 0, mAudioLastNs = 0;
+    double mAudioSpeed = 1.0;  // audio made per real second / 32028 frames, smoothed
     int mWide = -1;  // widescreen mode chosen when the game first asked (-1: not asked yet)
     u64 mGlideVi = ~0ull;  // last VI frame the Fluzzard's flight control ran
     u64 mBallVi = ~0ull;   // last VI frame the Rolling Ball read the tilt

@@ -6,6 +6,21 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+
+// On iOS (and every non-x86 target) this file runs all of the game's code, so a release build of it
+// must be optimized: unoptimized it runs several times slower. (Release builds define NDEBUG.)
+#if defined(NDEBUG) && !defined(__OPTIMIZE__) && !defined(_MSC_VER)
+#error "release (NDEBUG) build of the PowerPC interpreter without optimization: check the build configuration"
+#endif
+
+// step() and exec() are inlined into the interpreter loop: as calls, every instruction paid for
+// exec()'s prologue and epilogue (it is one large function), a large part of an instruction's time.
+#if defined(_MSC_VER)
+#define G2C_INTERP_INLINE __forceinline
+#else
+#define G2C_INTERP_INLINE __attribute__((always_inline)) inline
+#endif
 
 namespace g2c {
 
@@ -182,7 +197,55 @@ void Interpreter::checkInterrupts() {
     }
 }
 
+// The interpreter-only loop (no JIT: iOS and every other non-x86 target, or the JIT switched off).
+// It does what run() does without a JIT, with the per-instruction work cut down: the timebase
+// check compares the retired count with the next multiple of kTbDivider instead of dividing (a hook
+// that retires more than one instruction falls back to the division), and the instruction fetch
+// is one region-table lookup.
+Interpreter::Stop Interpreter::runInterpreter(u64 maxInsns, u32 stopPc) {
+    const u64 end = c.insns + maxInsns;
+    u64 nextTick = (c.insns / kTbDivider + 1) * kTbDivider;
+    while (c.insns < end) {
+        if (mHalted) [[unlikely]] {
+            return Stop::Halted;
+        }
+        if (c.pc == stopPc) [[unlikely]] {
+            return Stop::StopPc;
+        }
+        const u64 before = c.insns;
+        bool ok;
+        try {
+            ok = step();
+        } catch (const GuestFault& f) {
+            char b[96];
+            std::snprintf(b, sizeof(b), "guest memory fault: unmapped address 0x%08X at pc 0x%08X", f.addr, c.pc);
+            halt(b);
+            return Stop::Halted;
+        }
+        if (!ok) [[unlikely]] {
+            return mHalted ? Stop::Halted : Stop::Unimplemented;
+        }
+        bool tick;
+        if (c.insns == before + 1) [[likely]] {
+            tick = c.insns == nextTick;  // (nextTick is the first multiple above `before`)
+            if (tick) nextTick += kTbDivider;
+        } else {  // a hook retired a different count (the idle skip)
+            tick = (c.insns % kTbDivider) == 0;
+            nextTick = (c.insns / kTbDivider + 1) * kTbDivider;
+        }
+        if (tick) [[unlikely]] {
+            c.tb++;
+            c.dec--;
+            if (c.dec < 0 || mExtIrq) {
+                checkInterrupts();
+            }
+        }
+    }
+    return Stop::Budget;
+}
+
 Interpreter::Stop Interpreter::run(u64 maxInsns, u32 stopPc) {
+    if (!mJit) return runInterpreter(maxInsns, stopPc);
     const u64 end = c.insns + maxInsns;
     while (c.insns < end) {
         if (mHalted) {
@@ -243,11 +306,11 @@ Interpreter::Stop Interpreter::run(u64 maxInsns, u32 stopPc) {
     return Stop::Budget;
 }
 
-bool Interpreter::step() {
+G2C_INTERP_INLINE bool Interpreter::step() {
     const u32 pc = c.pc;
-    if (pc == mHookDeclinedAt) {
+    if (pc == mHookDeclinedAt) [[unlikely]] {
         mHookDeclinedAt = kNoAddress;  // hookForJit has run it for this call
-    } else if (inCode(pc) && mHookFlag[(pc - kCodeBase) / 4]) {
+    } else if (inCode(pc) && mHookFlag[(pc - kCodeBase) / 4]) [[unlikely]] {
         auto it = mHookMap.find(pc);
         if (it != mHookMap.end() && mStatsOn) it->second.calls++;
         if (it != mHookMap.end() && it->second.fn(c)) {
@@ -258,13 +321,16 @@ bool Interpreter::step() {
             return true;
         }
     }
-    if (!c.mem.isMapped(pc, 4)) {
+    const u8* code = c.mem.codePtr(pc);  // non-null exactly when isMapped(pc, 4)
+    if (!code) [[unlikely]] {
         mBadPc = pc;
         mBadWord = 0;
         halt("instruction fetch from unmapped address");
         return false;
     }
-    const u32 w = c.mem.read32(pc);
+    u32 raw;
+    std::memcpy(&raw, code, 4);
+    const u32 w = bswap32(raw);
     c.pc = pc + 4;
     if (mStatsOn) mStats.steps++;
     if (!exec(w)) {
@@ -277,7 +343,7 @@ bool Interpreter::step() {
     return true;
 }
 
-bool Interpreter::exec(u32 w) {
+G2C_INTERP_INLINE bool Interpreter::exec(u32 w) {
     const u32 pc = c.pc - 4;
     const u32 op = w >> 26;
     const u32 d = (w >> 21) & 31;
@@ -465,29 +531,26 @@ bool Interpreter::exec(u32 w) {
 
     if (op == 31) {
         const u32 xo = (w >> 1) & 0x3FF;
-        const u32 xo9 = (w >> 1) & 0x1FF;
-        switch (xo9) {
-        case 266: R[d] = R[a] + R[b]; rec(R[d]); return true;
-        case 40: R[d] = R[b] - R[a]; rec(R[d]); return true;
-        case 104: R[d] = 0u - R[a]; rec(R[d]); return true;
-        case 235: R[d] = static_cast<u32>(static_cast<s32>(R[a]) * static_cast<s32>(R[b])); rec(R[d]); return true;
-        case 75: R[d] = mulhw(R[a], R[b]); rec(R[d]); return true;
-        case 11: R[d] = mulhwu(R[a], R[b]); rec(R[d]); return true;
-        case 491: R[d] = divw(R[a], R[b]); rec(R[d]); return true;
-        case 459: R[d] = divwu(R[a], R[b]); rec(R[d]); return true;
-        case 10: R[d] = add_carry(c, R[a], R[b], 0); rec(R[d]); return true;
-        case 138: R[d] = add_carry(c, R[a], R[b], c.ca()); rec(R[d]); return true;
-        case 202: R[d] = add_carry(c, R[a], 0, c.ca()); rec(R[d]); return true;
-        case 234: R[d] = add_carry(c, R[a], 0xFFFFFFFFu, c.ca()); rec(R[d]); return true;
-        case 8: R[d] = add_carry(c, ~R[a], R[b], 1); rec(R[d]); return true;
-        case 136: R[d] = add_carry(c, ~R[a], R[b], c.ca()); rec(R[d]); return true;
-        case 200: R[d] = add_carry(c, ~R[a], 0, c.ca()); rec(R[d]); return true;
-        case 232: R[d] = add_carry(c, ~R[a], 0xFFFFFFFFu, c.ca()); rec(R[d]); return true;
-        default: break;
-        }
         const u32 s = d;
         auto rx = [&]() -> u32 { return ra0() + R[b]; };
         switch (xo) {
+        // XO-form arithmetic (bit 9 of the extended opcode is OE, which these ignore)
+        case 266: case 778: R[d] = R[a] + R[b]; rec(R[d]); return true;
+        case 40: case 552: R[d] = R[b] - R[a]; rec(R[d]); return true;
+        case 104: case 616: R[d] = 0u - R[a]; rec(R[d]); return true;
+        case 235: case 747: R[d] = static_cast<u32>(static_cast<s32>(R[a]) * static_cast<s32>(R[b])); rec(R[d]); return true;
+        case 75: case 587: R[d] = mulhw(R[a], R[b]); rec(R[d]); return true;
+        case 11: case 523: R[d] = mulhwu(R[a], R[b]); rec(R[d]); return true;
+        case 491: case 1003: R[d] = divw(R[a], R[b]); rec(R[d]); return true;
+        case 459: case 971: R[d] = divwu(R[a], R[b]); rec(R[d]); return true;
+        case 10: case 522: R[d] = add_carry(c, R[a], R[b], 0); rec(R[d]); return true;
+        case 138: case 650: R[d] = add_carry(c, R[a], R[b], c.ca()); rec(R[d]); return true;
+        case 202: case 714: R[d] = add_carry(c, R[a], 0, c.ca()); rec(R[d]); return true;
+        case 234: case 746: R[d] = add_carry(c, R[a], 0xFFFFFFFFu, c.ca()); rec(R[d]); return true;
+        case 8: case 520: R[d] = add_carry(c, ~R[a], R[b], 1); rec(R[d]); return true;
+        case 136: case 648: R[d] = add_carry(c, ~R[a], R[b], c.ca()); rec(R[d]); return true;
+        case 200: case 712: R[d] = add_carry(c, ~R[a], 0, c.ca()); rec(R[d]); return true;
+        case 232: case 744: R[d] = add_carry(c, ~R[a], 0xFFFFFFFFu, c.ca()); rec(R[d]); return true;
         case 28: R[a] = R[s] & R[b]; rec(R[a]); return true;
         case 60: R[a] = R[s] & ~R[b]; rec(R[a]); return true;
         case 444: R[a] = R[s] | R[b]; rec(R[a]); return true;

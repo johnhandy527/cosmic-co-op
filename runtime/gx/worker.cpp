@@ -1,4 +1,5 @@
 #include <chrono>
+#include "host_perf.hpp"
 #include "worker.hpp"
 
 #include "profile.hpp"
@@ -29,7 +30,7 @@ bool isTriangles(GxPrim p) { return p != GxPrim::Lines && p != GxPrim::LineStrip
 GxWorker::GxWorker(GxRenderer& target) : mTarget(target), mCurrent(newChunk()) {
     // G2C_GX_RUNS=0: hand every draw over on its own (for comparisons).
     if (const char* e = std::getenv("G2C_GX_RUNS")) mBatching = std::string(e) != "0";
-    mThread = std::thread([this] { guardedThread("the GX worker thread", [this] { run(); }); });
+    mThread = std::thread([this] { guardedThread("the GX worker thread", [this] { hostPerfGameThread(); run(); }); });
 }
 
 std::unique_ptr<GxWorker::Chunk> GxWorker::newChunk() {

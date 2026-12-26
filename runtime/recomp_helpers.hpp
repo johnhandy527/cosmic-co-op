@@ -72,8 +72,13 @@ inline f64 frsqrte(f64 v) { return 1.0 / std::sqrt(v); }
 inline f64 fres(f64 v) { return to_single(1.0 / v); }
 
 // --- Paired-single quantized load/store (GQR LD/ST_TYPE: 0=f32 4=u8 5=u16 6=s8 7=s16) ---
+// 2^e for the GQR scales (e in -32..32): exact, as std::ldexp(1.0, e) is, without a library call.
+inline f64 pow2(int e) { return std::bit_cast<f64>(static_cast<u64>(1023 + e) << 52); }
+inline int gqrScale(u32 scale) { return scale & 0x20 ? static_cast<s32>(scale) - 64 : static_cast<s32>(scale); }
+
 inline f64 dequant(u32 raw, u32 type, u32 scale) {
-    const f64 s = std::ldexp(1.0, -static_cast<int>(scale & 0x20 ? static_cast<s32>(scale) - 64 : static_cast<s32>(scale)));
+    if (type < 4) return static_cast<f64>(std::bit_cast<f32>(raw));  // float: no scale (the common case)
+    const f64 s = pow2(-gqrScale(scale));
     switch (type) {
     case 4: return static_cast<f64>(static_cast<u8>(raw)) * s;
     case 5: return static_cast<f64>(static_cast<u16>(raw)) * s;
@@ -110,7 +115,8 @@ inline void psq_load(CpuContext& c, u32 frd, u32 ea, u32 w, u32 i) {
 }
 
 inline u32 quant(f64 v, u32 type, u32 scale) {
-    const f64 s = std::ldexp(1.0, static_cast<int>(scale & 0x20 ? static_cast<s32>(scale) - 64 : static_cast<s32>(scale)));
+    if (type < 4) return std::bit_cast<u32>(static_cast<f32>(v));
+    const f64 s = pow2(gqrScale(scale));
     auto clampTo = [](f64 x, f64 lo, f64 hi) { return x < lo ? lo : (x > hi ? hi : x); };
     switch (type) {
     case 4: return static_cast<u32>(static_cast<u8>(clampTo(v * s, 0.0, 255.0)));

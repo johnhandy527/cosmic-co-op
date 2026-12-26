@@ -273,6 +273,7 @@ struct GuestRun {
         running = true;
         status = "Running";
         worker = std::thread([this] { g2c::guardedThread("the game thread", [this] {
+            g2c::hostPerfGameThread();  // (iOS: on the performance cores)
             auto st = g2c::Interpreter::Stop::Budget;
             while (!stop && st == g2c::Interpreter::Stop::Budget) {
                 if (held) {
@@ -390,6 +391,88 @@ float viewAspect(const g2c::LauncherSettings& settings, int ww, int wh) {
 // The "<N> FPS" counter: pictures put on the window, counted per second.
 int gFpsPresented = 0, gFpsShown = 0;
 Uint64 gFpsSince = 0;
+
+#ifdef SDL_PLATFORM_IOS
+const char* const kIosMinFrameDuration = "0.0166667";  // 1/60 s
+#endif
+
+// Where the time goes, for a player to tell us which part is slow: on iOS (and with G2C_PERF_OVERLAY=1
+// elsewhere) a line under the FPS counter, refreshed each second, and a [perf] line in log.txt every
+// ten seconds of play. Per guest (VI) frame, in ms (16.7 ms is the whole budget at 60 FPS):
+//   Game NN%  VI frames per second against 60: below 100 the game runs in slow motion
+//   CPU       the game's own code (the interpreter on iOS), not counting the waits below
+//   GX        the GX worker thread turning the game's graphics commands into GPU work
+//   wait      the game's CPU waiting for that worker (graphics are the bottleneck when this is large)
+//   GPU       waiting for the GPU (EFB copies read back)
+//   gaps      audio underruns this second; xN.NN: the audio is time-stretched to the game's speed
+struct PerfReadout {
+    bool enabled = false;
+    Uint64 lastNs = 0;
+    g2c::u64 lastVi = 0;
+    std::uint64_t lastTicks[4] = {};  // CpuRun, GxWait, GxWorker, GpuWait
+    double secsPerTick = 0;
+    std::string line;
+    // ten seconds' worth, for log.txt
+    double logSecs = 0, logVi = 0, logMs[4] = {};
+    unsigned logDry = 0;
+    double logShortMs = 0, logMinTempo = 1;
+
+    PerfReadout() {
+#ifdef SDL_PLATFORM_IOS
+        enabled = true;
+#endif
+        if (const char* e = std::getenv("G2C_PERF_OVERLAY")) enabled = std::atoi(e) != 0;
+    }
+    void reset(g2c::Machine& m) {
+        lastNs = SDL_GetTicksNS(), lastVi = m.mmio().viFrames();
+        const g2c::prof::Bucket b[4] = {g2c::prof::CpuRun, g2c::prof::GxWait, g2c::prof::GxWorker, g2c::prof::GpuWait};
+        for (int i = 0; i < 4; i++) lastTicks[i] = g2c::prof::ticks(b[i]);
+        line.clear();
+    }
+    // Once a second while the game runs; writes the log line through `log` every ten seconds.
+    template <class Log>
+    void update(g2c::Machine& m, Log&& log) {
+        if (!enabled) return;
+        const Uint64 now = SDL_GetTicksNS();
+        if (!lastNs || now < lastNs) return reset(m);
+        if (now - lastNs < 1000000000ull) return;
+        if (secsPerTick <= 0) secsPerTick = g2c::prof::secondsPerTick();
+        const double secs = static_cast<double>(now - lastNs) / 1e9;
+        const g2c::u64 vi = m.mmio().viFrames();
+        const double frames = static_cast<double>(vi - lastVi);
+        const g2c::prof::Bucket b[4] = {g2c::prof::CpuRun, g2c::prof::GxWait, g2c::prof::GxWorker, g2c::prof::GpuWait};
+        double ms[4];
+        for (int i = 0; i < 4; i++) {
+            const std::uint64_t t = g2c::prof::ticks(b[i]);
+            ms[i] = frames > 0 ? static_cast<double>(t - lastTicks[i]) * secsPerTick * 1000.0 / frames : 0.0;
+            lastTicks[i] = t;
+        }
+        ms[0] = std::max(0.0, ms[0] - ms[1]);  // (the CPU's run includes its waits for the GX worker)
+        lastNs = now, lastVi = vi;
+        // (G2C_GUI_STATS takes the audio counts itself)
+        static const bool guiStats = std::getenv("G2C_GUI_STATS") != nullptr;
+        g2c::Machine::AudioStats a;
+        if (!guiStats) a = m.takeAudioStats();
+        const double speed = frames / secs / 60.0;
+        char buf[160];
+        int n = std::snprintf(buf, sizeof buf, "Game %d%%  CPU %.1f  GX %.1f  wait %.1f  GPU %.1f ms", static_cast<int>(std::lround(speed * 100)), ms[0], ms[2], ms[1], ms[3]);
+        if (a.open && n > 0 && n < static_cast<int>(sizeof buf))
+            n += std::snprintf(buf + n, sizeof buf - n, "  gaps %u", a.dry);
+        if (a.open && a.minTempo < 0.999 && n > 0 && n < static_cast<int>(sizeof buf))
+            std::snprintf(buf + n, sizeof buf - n, "  x%.2f", a.minTempo);
+        line = buf;
+        logSecs += secs, logVi += frames, logDry += a.dry, logShortMs += a.shortMs, logMinTempo = std::min(logMinTempo, a.minTempo);
+        for (int i = 0; i < 4; i++) logMs[i] += ms[i] * frames;
+        if (logSecs >= 10.0) {
+            const double f = std::max(1.0, logVi);
+            std::snprintf(buf, sizeof buf, "[perf] game speed %.0f%% (%.1f VI/s); per frame: CPU %.1f ms, GX worker %.1f, waiting for GX %.1f, GPU wait %.1f; audio gaps %u (%.0f ms), stretch x%.2f",
+                          logVi / logSecs / 60.0 * 100.0, logVi / logSecs, logMs[0] / f, logMs[2] / f, logMs[1] / f, logMs[3] / f, logDry, logShortMs, logMinTempo);
+            log(std::string(buf));
+            logSecs = logVi = logShortMs = 0, logDry = 0, logMinTempo = 1;
+            for (double& x : logMs) x = 0;
+        }
+    }
+};
 
 // Keyboard / gamepad / mouse -> Wii Remote + Nunchuk (channel 0), through the player's binds.
 // Mouse over the game view = pointer. In the game's menus (pause, yes/no, file select...) left
@@ -1222,6 +1305,10 @@ static int runMain(int argc, char** argv) {
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "0");
 #ifdef SDL_PLATFORM_IOS
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    // Each picture stays on screen at least 1/60 s (tools/patch_sdl_metal.py): a ProMotion (120 Hz)
+    // iPad shows every picture for two refreshes instead of one or three, and the window loop stops
+    // redrawing the same picture 120 times a second. A frame rate setting above 60 lifts it (game start).
+    SDL_SetHint("G2C_METAL_MIN_FRAME_DURATION", kIosMinFrameDuration);
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         return startupError("starting SDL", SDL_GetError(), 1);
@@ -1254,6 +1341,7 @@ static int runMain(int argc, char** argv) {
     // Button icons: the last kind of device used (Settings > Gameplay "Button icons: Auto").
     bool lastUsedKeyboard = true;
     GyroAim aim;
+    PerfReadout perfReadout;  // iOS: where the time goes (under the FPS counter, and in log.txt)
     bool viewHovered = false;
     // Online co-op: the player list, while its key (Tab) is held (G2C_SHOW_PLAYERS=1, testing: always)
     bool playerListHeld = false;
@@ -1591,6 +1679,9 @@ static int runMain(int argc, char** argv) {
             }
         }
         if (const char* e = std::getenv("G2C_SMOOTH_MULTIPLE")) multiple = static_cast<g2c::u32>(std::clamp(std::atoi(e), 1, 8));  // tests
+#ifdef SDL_PLATFORM_IOS
+        SDL_SetHint("G2C_METAL_MIN_FRAME_DURATION", multiple > 1 ? "0" : kIosMinFrameDuration);
+#endif
         // A rate set above the display's: pictures are presented at their own times, as with variable refresh, and the
         // display shows what it can of them. Mailbox only (it never tears); not when tests fix the picture count.
         const bool aboveDisplay = !vrrOn && settings.frameRate > vrrRefresh * 1.03 && canvas && std::string(canvas->presentMode) == "mailbox" &&
@@ -2917,6 +3008,11 @@ static int runMain(int argc, char** argv) {
             // The other players' name tags (online co-op), over the game picture in play.
             chatAllowed = appState == g2c::AppState::Game && !menuOpen && picture && !cover.on && !joinWait.on && !settings.debugPanel && guest.coopNet->active();
             if (!chatAllowed) chatOpen = false;
+            if (appState == g2c::AppState::Game && guest.machine && guest.running && !guest.held) {
+                perfReadout.update(*guest.machine, [](const std::string& l) { writeGameLog({l}); });
+            } else if (guest.machine) {
+                perfReadout.lastNs = 0;  // (a pause or a menu: start over when play resumes)
+            }
             if (appState == g2c::AppState::Game && !menuOpen && picture) {
                 if (settings.showFps) {
                     const Uint64 nowNs = SDL_GetTicksNS();
@@ -2934,6 +3030,16 @@ static int runMain(int argc, char** argv) {
                     fl->AddRectFilled(ImVec2(pos.x - pad.x, pos.y - pad.y), ImVec2(pos.x + textSize.x + pad.x, pos.y + textSize.y + pad.y), IM_COL32(0, 0, 0, 110), 4 * ui);
                     fl->AddText(ImGui::GetFont(), 16 * ui, ImVec2(pos.x + 1, pos.y + 1), IM_COL32(0, 0, 0, 200), txt.c_str());
                     fl->AddText(ImGui::GetFont(), 16 * ui, pos, IM_COL32(255, 255, 255, 235), txt.c_str());
+                    // ... and where the time goes (PerfReadout), on the line under it
+                    if (perfReadout.enabled && !perfReadout.line.empty()) {
+                        const char* pl = perfReadout.line.c_str();
+                        const float size = 12 * ui;
+                        const ImVec2 p2(pos.x, pos.y + textSize.y + 2 * pad.y + 2 * ui);
+                        const ImVec2 ts2 = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, pl);
+                        fl->AddRectFilled(ImVec2(p2.x - pad.x, p2.y - pad.y), ImVec2(p2.x + ts2.x + pad.x, p2.y + ts2.y + pad.y), IM_COL32(0, 0, 0, 110), 4 * ui);
+                        fl->AddText(ImGui::GetFont(), size, ImVec2(p2.x + 1, p2.y + 1), IM_COL32(0, 0, 0, 200), pl);
+                        fl->AddText(ImGui::GetFont(), size, p2, IM_COL32(255, 255, 255, 235), pl);
+                    }
                 }
                 if (guest.held) {
                     const float ui = std::clamp((g1.y - g0.y) / 456.0f, 0.75f, 3.0f);

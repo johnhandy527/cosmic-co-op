@@ -70,6 +70,8 @@ jobs:
             -DG2C_VERSION=0.9.7 \
             -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 \
             -DG2C_BIN_DIR="$PWD/build/ios/app"
+          # (the interpreter runs all game code on iOS: show the optimization levels the project got)
+          grep -o 'GCC_OPTIMIZATION_LEVEL = [^;]*' build/ios/Galaxy2Coop.xcodeproj/project.pbxproj | sort | uniq -c || true
       - name: Build actual game target, including Metal libraries
         run: cmake --build build/ios --config Release --target Galaxy2Coop --parallel 3
       - name: Validate and package IPA
