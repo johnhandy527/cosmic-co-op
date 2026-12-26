@@ -2,7 +2,7 @@ name: iOS port core portability
 
 on:
   # Feature branches build via PR or Run workflow, not a second push run.
-  # An ios-port -> main PR intentionally also builds its ios-port push.
+  # PRs between main and ios-port intentionally also build the source push.
   push:
     branches: [main, ios-port]
   pull_request:

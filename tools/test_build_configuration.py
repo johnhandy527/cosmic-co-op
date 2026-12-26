@@ -35,11 +35,22 @@ class BuildConfigurationTest(unittest.TestCase):
                     paths = lambda event: re.findall(r"^      - (.+)$", events[event], re.MULTILINE)
                     self.assertTrue(paths("push"))
                     self.assertEqual(paths("push"), paths("pull_request"))
+                    for path in ("'tools/coop_relay/**'", "'third_party/**'",
+                                 "'tools/patch_sdl_*.py'", "'data/**'", "'tools/dxc/**'"):
+                        self.assertIn(path, paths("push"))
+                    for path in ("'runtime/**'", "'src/**'", "'cmake/**'",
+                                 "'CMakeLists.txt'", "'tools/coop_net_test.cpp'"):
+                        self.assertIn(path, paths("push"))
                 self.assertNotIn("\nconcurrency:", source)
 
     def test_core_jobs_have_read_only_permissions_and_timeouts(self):
         source = (ROOT / ".github/workflows/ios-port-core.yml").read_text()
-        self.assertIn("\npermissions:\n  contents: read\n", source)
+        permissions = source.split("\npermissions:\n", 1)[1].split("\njobs:\n", 1)[0]
+        scopes = [line.strip() for line in permissions.splitlines()
+                  if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(scopes, ["contents: read"])
+        # Job-level overrides must not silently bypass the workflow policy.
+        self.assertNotRegex(source, r"(?m)^ +permissions:")
         jobs = re.split(r"(?m)^  [a-z][a-z0-9-]*:\n", source.split("\njobs:\n", 1)[1])[1:]
         self.assertEqual(len(jobs), 3)
         for job in jobs:
