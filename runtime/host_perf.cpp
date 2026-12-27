@@ -5,6 +5,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
+#ifdef __APPLE__
+#include <pthread.h>
+#include <sys/qos.h>
+#endif
 
 namespace g2c {
 
@@ -17,6 +21,12 @@ void hostPerfInit() {
     s.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
     s.StateMask = 0;
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof(s));
+#endif
+}
+
+void hostPerfGameThread() {
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
 }
 

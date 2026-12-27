@@ -7,9 +7,19 @@
 #include <string>
 #include <string_view>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace g2c {
 
 namespace fs = std::filesystem;
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+const char* const LauncherSettings::kDefaultResolution = "720p";
+#else
+const char* const LauncherSettings::kDefaultResolution = "auto";
+#endif
 
 // A room server setting that an earlier release saved as its default; it loads as this build's default.
 static bool isOldRelayDefault(const std::string& v) {
@@ -134,6 +144,8 @@ bool LauncherSettings::load(const fs::path& path) {
             qol[static_cast<int>(q)] = kQolTable[static_cast<int>(q)].def;
     }
     if (defaultsVersion < 4) qol[static_cast<int>(Qol::NonStopGreen)] = kQolTable[static_cast<int>(Qol::NonStopGreen)].def;  // on by default now
+    // Version 5: iOS's default resolution is 720p; a file that still has the old default ("auto") gets it once.
+    if (defaultsVersion < 5 && resolution == "auto") resolution = kDefaultResolution;
     return true;
 }
 

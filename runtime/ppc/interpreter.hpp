@@ -98,6 +98,7 @@ public:
     }
 
 private:
+    Stop runInterpreter(u64 maxInsns, u32 stopPc);  // run() without a JIT
     bool step();  // executes one instruction; false on unimplemented
     bool exec(u32 w);
     void exception(u32 vector, u32 srr0);
