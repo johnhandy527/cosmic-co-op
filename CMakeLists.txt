@@ -168,6 +168,13 @@ execute_process(COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools
 if(NOT G2C_SDL_MTL_PATCH_RESULT EQUAL 0)
     message(FATAL_ERROR "patching SDL's Metal backend failed")
 endif()
+# iOS 18+ needs a GCEventInteraction for gamepad events; SDL 3.2.10 predates it.
+# This is a small, idempotent compatibility patch, not an SDL upgrade.
+execute_process(COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_sdl_gamepad.py" "${sdl3_SOURCE_DIR}"
+                RESULT_VARIABLE G2C_SDL_GAMEPAD_PATCH_RESULT)
+if(NOT G2C_SDL_GAMEPAD_PATCH_RESULT EQUAL 0)
+    message(FATAL_ERROR "patching SDL's gamepad event delivery failed")
+endif()
 add_subdirectory(${sdl3_SOURCE_DIR} ${sdl3_BINARY_DIR})
 FetchContent_MakeAvailable(imgui)
 

@@ -46,8 +46,14 @@ jobs:
           fi
           xcode_version="$(xcodebuild -version)"
           printf '%s\n' "$xcode_version"
-          if [[ "${xcode_version%%$'\n'*}" != "Xcode 26.3" ]]; then
-            echo "::error::This probe requires Xcode 26.3."
+          # GCEventInteraction requires the iOS 18 SDK; newer Xcode uses the same API.
+          if ! xcodebuild -version | head -n 1 | grep -Eq '^Xcode (2[6-9]|[3-9][0-9])\.'; then
+            echo "::error::This probe requires Xcode 26.0 or newer for the iOS 18 GameController SDK."
+            exit 1
+          fi
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          if [[ "${sdk_version%%.*}" -lt 18 ]]; then
+            echo "::error::The iPhoneOS SDK must be 18 or newer for GCEventInteraction; got ${sdk_version}."
             exit 1
           fi
       - name: Install shader translator and check Apple SDK

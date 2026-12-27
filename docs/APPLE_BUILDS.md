@@ -20,7 +20,7 @@
 
 <!-- coderabbit-ai-generated-section:v1:b87237925cecf64770552209ac3df8feed3aef4ecb14d98f7425ba58dc572bde -->
 
-The **iOS IPA packaging** workflow builds the iOS app with Xcode 26.3 on the standard GitHub-hosted `macos-15-intel` runner, targeting arm64 devices. It checks for Intel macOS 15.8.3 and stops if GitHub updates the image to another version. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
+The **iOS IPA packaging** workflow builds the iOS app on the standard GitHub-hosted `macos-15-intel` runner, targeting arm64 devices. It checks for the runner's exact macOS version, requires Xcode 26 or newer, and verifies that the iPhoneOS SDK is 18 or newer so the GameController event-interaction API is available. The iOS job uploads `Galaxy2Coop-iOS-unsigned.ipa` after checking its app bundle, iPhoneOS binary, and packaged metadata. The IPA is an unsigned build probe. Installing on a device requires signing and provisioning with your Apple development team.
 
 <!-- /coderabbit-ai-generated:v1 -->
 
@@ -64,6 +64,14 @@ bash tools/package_ios.sh "$(find build/ios/app -type d -name Galaxy2Coop.app -p
 The workflows build a pinned SPIRV-Cross revision using the runner's existing CMake. Homebrew no longer supplies bottles for Intel macOS; installing its current formula can rebuild CMake itself and consume most of the job before the app build starts. The iOS job permits 60 minutes for the cold source build and Xcode configure/build, without changing the required OS or Xcode versions.
 
 For device testing, generate a separate Xcode build with signing enabled, a bundle ID you control (`G2C_IOS_BUNDLE_ID`), and your development team. The probe targets arm64 iPhones and iPads running iOS/iPadOS 16 or later. Rendering uses Metal and guest code uses the PowerPC interpreter. Play with a paired game controller; menu touch and text entry use the system. Device performance and gameplay still need verification.
+
+### Bluetooth controllers and startup diagnostics
+
+The app declares the Apple **Game Controllers** capability for `ExtendedGamepad`, and SDL's pinned 3.2.10 GameController backend recognizes a Nintendo Switch Pro Controller using the Nintendo mapping. On iOS 18 and iPadOS 18, `tools/patch_sdl_gamepad.py` also adds the `GCEventInteraction` needed to deliver gamepad events to the app rather than only to UIKit. The patch applies to the fetched SDL sources during every CMake configure and is idempotent; no SDL upgrade or separate Xcode project is required.
+
+A controller must be paired with the iPhone/iPad in Settings > Bluetooth before launch. Test it on a physical device; the Linux build and loopback tests do not validate Bluetooth discovery or Apple's event interaction. The classic Wii Remote HID probe is disabled on iOS/tvOS because SDL's iOS HID backend only exposes the Steam Controller and probing it cannot provide Switch Pro input. `G2C_WIIMOTE_SIM` remains available for Wii Remote parser/self-test simulations.
+
+If startup still fails after installing a newly signed build, send the **iOS/iPadOS version**, whether the Switch Pro was already connected, and the complete system crash log/stack if one was produced. Also send the app's log lines beginning `[pad]`, `[wiimote]`, or `[critical]`, plus the last message before termination. The controller changes are a compatibility fix, not proof of the cause of a startup crash; a device test and crash log are still needed to confirm the fix.
 
 Launch the signed app once, then open **Files > On My iPhone/iPad > Cosmic Co-op**. Copy your own USA SB4E01 disc image there as `game.rvz`; return to the app and tap **Import game.rvz**. Alternatively, copy your extracted disc as a folder named `game_data` with `sys` and `files` directly inside it, then relaunch. The workflow never takes a game image or bundles lifted game code.
 
