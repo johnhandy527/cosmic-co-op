@@ -670,7 +670,7 @@ Fixes that got the title backdrop and the menus working:
 - Guest memory faults stop with a back-chain stack trace.
 
 ### Phase 2 (boot core)
-- **Interpreter**: integer, FP, paired-single, branch and supervisor ops (rfi, sc, SPRs/SRs, time base, decrementer), with external and decrementer exceptions. It runs at about 60 MIPS. Hooks are keyed by symbol name; they're the future mod API.
+- **Interpreter**: integer, FP, paired-single, branch and supervisor ops (rfi, sc, SPRs/SRs, time base, decrementer), with external and decrementer exceptions. `tools/interp_selftest.cpp` checks known-answer programs and random-instruction digests; `--bench` measures synthetic-loop speed on the build host. Hooks are keyed by symbol name; they're the future mod API.
 - **Memory**: MEM1/MEM2 with cached and uncached mirrors, physical aliases and the locked cache. MMIO routes `0xCC/0xCD` to `runtime/mmio.*` (PI interrupts, VI retrace timing, instant EXI, write-gather pipe capture for the GX FIFO).
 - **IOS emulated at the IPC-message level** (`runtime/hle/ios.*`): PPCMSG/PPCCTRL/ARMMSG doorbells and Hollywood IRQs.
   - Devices: `/dev/es` (title ID), `/dev/fs` plus NAND files backed by a host `nand/` folder, `/dev/di` (disc reads mapped onto the extracted `sys/` and `files/` through the FST), and `/dev/stm` and the other devices as logged stubs.

@@ -70,6 +70,23 @@ Debian/Ubuntu). To enable its optional address/undefined-behavior sanitizers:
 CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" bash tools/import_regression_test.sh
 ```
 
+### Interpreter and audio self-tests
+
+Disc-free and SDL-free; they build in the guest-CPU-only configuration (any host, any compiler):
+
+```sh
+cmake -S . -B /tmp/g2c-cpu -DCMAKE_BUILD_TYPE=Release -DG2C_BUILD_GUEST_CPU_ONLY=ON -DG2C_SELF_TESTS=ON
+cmake --build /tmp/g2c-cpu
+ctest --test-dir /tmp/g2c-cpu --output-on-failure        # interp-selftest, audio-stretch
+/tmp/g2c-cpu/g2c_interp_selftest --cases 500000 --bench 100
+```
+
+`interp-selftest` checks known-answer programs (loops, calls, paired singles, the decrementer
+interrupt, hooks, rewritten code, faults) and prints a digest of 500,000 random instruction cases:
+an interpreter change must leave the digest unchanged against the previous revision built the same
+way on the same host. On x86-64, `--jit N --with-jit` also runs the JIT's differential test.
+`-DG2C_SELF_TESTS=ON` works in the full desktop configuration too.
+
 ### Desktop ENet/room-relay CTest
 
 The root project has an opt-in, disc-free `coop-network` CTest on desktop.

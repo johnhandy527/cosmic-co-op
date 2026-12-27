@@ -1800,7 +1800,11 @@ void Machine::outputAudio(const u8* be, u32 bytes) {
             coopNotice("No sound: no speaker or headphones found (details in log.txt)");
             return;
         }
-        std::fprintf(stderr, "[audio] output open, 32 kHz stereo\n");
+#ifdef SDL_PLATFORM_IOS
+        mStretchAllowed = true;
+#endif
+        if (const char* e = std::getenv("G2C_AUDIO_STRETCH")) mStretchAllowed = std::atoi(e) != 0;
+        std::fprintf(stderr, "[audio] output open, 32 kHz stereo%s\n", mStretchAllowed ? ", time-stretched while the game runs slow" : "");
         // The device thread asks the stream for data; whatever it asks for beyond what is queued
         // is played as silence. Count that (only while playing: a paused stream is not asked).
         SDL_SetAudioStreamGetCallback(mAudioStream, [](void* self, SDL_AudioStream*, int additional, int) {
@@ -1811,11 +1815,45 @@ void Machine::outputAudio(const u8* be, u32 bytes) {
             m.mAudioShortBytes.fetch_add(static_cast<u64>(additional), std::memory_order_relaxed);
         }, this);
     }
-    // Keep a cushion queued so guest timing jitter doesn't reach the speakers.
+    // Keep a cushion queued so guest timing jitter doesn't reach the speakers. iOS keeps a deeper one:
+    // its guest frames (interpreter) vary more in length, and a bit more latency beats gaps there.
     constexpr int kBytesPerSecond = 32028 * 4;
+#ifdef SDL_PLATFORM_IOS
+    constexpr int kCushion = kBytesPerSecond * 120 / 1000;
+    constexpr int kLimit = kBytesPerSecond * 400 / 1000;
+#else
     constexpr int kCushion = kBytesPerSecond * 70 / 1000;
     constexpr int kLimit = kBytesPerSecond / 4;
+#endif
     const int queued = SDL_GetAudioStreamQueued(mAudioStream);
+    // How fast the game makes audio against real time, measured over half-second spans (a pause of more
+    // than a quarter second starts over: the game was held, or loading). Below 97 % of real time the
+    // output is time-stretched to the same speed, so it plays continuously at its own pitch instead of
+    // running dry again and again; above 99.5 % it plays as made again (audio_stretch.hpp).
+    if (mStretchAllowed) {
+        const u64 nowNs = SDL_GetTicksNS();
+        if (mAudioLastNs && nowNs - mAudioLastNs > 250000000ull) mAudioSpeedT0 = 0;
+        mAudioLastNs = nowNs;
+        if (!mAudioSpeedT0) {
+            mAudioSpeedT0 = nowNs, mAudioSpeedFrames = 0;
+        } else {
+            mAudioSpeedFrames += bytes / 4;
+            if (nowNs - mAudioSpeedT0 >= 500000000ull) {
+                const double speed = static_cast<double>(mAudioSpeedFrames) * 1e9 / static_cast<double>(nowNs - mAudioSpeedT0) / 32028.0;
+                mAudioSpeed = mAudioSpeed * 0.5 + speed * 0.5;
+                mAudioSpeedT0 = nowNs, mAudioSpeedFrames = 0;
+                const bool engage = mStretch.stretching() ? mAudioSpeed < 0.995 : mAudioSpeed < 0.97;
+                if (engage) {
+                    // the measured speed, nudged to bring the queue back to the cushion (up to 5 % slower
+                    // below it, 3 % faster above it)
+                    const double err = std::clamp(static_cast<double>(queued - kCushion) / kCushion, -1.0, 1.0);
+                    mStretch.setTempo(mAudioSpeed * (1.0 + err * (err < 0 ? 0.05 : 0.03)));
+                } else {
+                    mStretch.setTempo(1.0);
+                }
+            }
+        }
+    }
     std::lock_guard<std::mutex> statGuard(mAudioStatLock);
     AudioStats& as = mAudioStats;
     const double queuedMs = queued * 1000.0 / kBytesPerSecond;
@@ -1838,7 +1876,24 @@ void Machine::outputAudio(const u8* be, u32 bytes) {
         return;
     }
     if (const bool s = silenced.load(std::memory_order_relaxed); s != mAudioSilenced) SDL_SetAudioStreamGain(mAudioStream, s ? 0.0f : 1.0f), mAudioSilenced = s;
-    SDL_PutAudioStreamData(mAudioStream, pcm.data(), static_cast<int>(bytes));
+    const bool useStretch = mStretchAllowed && (mStretch.stretching() || mStretch.heldFrames());
+    if (useStretch) {
+        mStretchOut.clear();
+        mStretch.process(pcm.data(), pcm.size() / 2, mStretchOut);
+        bytes = static_cast<u32>(mStretchOut.size() * 2);
+        as.minTempo = std::min(as.minTempo, mStretch.tempo());
+    }
+    // A stretched block can be much larger than the guest's block. Do not let it push the queue
+    // past the limit (or cut a partial stereo frame); the full-queue check above handles an already
+    // full stream, and this check handles the room left by this submission.
+    const u32 room = static_cast<u32>(std::max(0, kLimit - queued)) & ~3u;
+    if (bytes > room) {
+        as.droppedMs += (bytes - room) * 1000.0 / kBytesPerSecond;
+        bytes = room;
+    }
+    if (useStretch) mStretchOut.resize(bytes / 2);
+    if (bytes) SDL_PutAudioStreamData(mAudioStream, useStretch ? static_cast<const void*>(mStretchOut.data()) : static_cast<const void*>(pcm.data()), static_cast<int>(bytes));
+    as.guestAudioSpeed = mAudioSpeed;
     if (!mAudioPlaying && queued + static_cast<int>(bytes) >= kCushion) {
         mAudioStarved.store(false, std::memory_order_relaxed);
         SDL_ResumeAudioStreamDevice(mAudioStream);
@@ -1857,7 +1912,9 @@ Machine::AudioStats Machine::takeAudioStats() {
     AudioStats s = mAudioStats;
     s.dry = mAudioShortEvents.exchange(0, std::memory_order_relaxed);
     s.shortMs = mAudioShortBytes.exchange(0, std::memory_order_relaxed) * 1000.0 / (32028 * 4);
+    const double speed = mAudioStats.guestAudioSpeed;
     mAudioStats = AudioStats{};
+    mAudioStats.guestAudioSpeed = speed;
     mAudioStatsFresh = true;
     return s;
 }

@@ -214,6 +214,23 @@ void GpuCanvas::waitForFrame() {
     }
 #ifdef _WIN32
     DwmFlush();
+#elif defined(SDL_PLATFORM_IOS)
+    // Vsync makes a present block, but the unchanged-picture path does not present at all. On iOS
+    // that would otherwise spin the window thread continuously and take CPU from the guest and GX
+    // threads. Keep the default 60 FPS path on an absolute 60 Hz schedule; above 60 FPS, just yield
+    // so the higher picture rate is not accidentally capped here.
+    const char* minFrame = SDL_GetHint("G2C_METAL_MIN_FRAME_DURATION");
+    if (!minFrame || std::atof(minFrame) <= 0.0) {
+        SDL_DelayNS(1000000);
+        return;
+    }
+    static Uint64 next = 0;
+    constexpr Uint64 period = 1000000000ull / 60;
+    const Uint64 now = SDL_GetTicksNS();
+    if (next == 0 || next < now) next = now + period;
+    if (next > now + 400000) SDL_DelayNS(next - now - 400000);
+    while (SDL_GetTicksNS() < next) SDL_CPUPauseInstruction();
+    next += period;
 #endif
 }
 

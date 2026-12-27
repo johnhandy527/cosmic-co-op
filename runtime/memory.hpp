@@ -87,7 +87,13 @@ public:
 
     // Each buffer has 8 spare bytes: an access is checked at its first byte only, so one that starts
     // in the last bytes of a region must not run past the allocation.
-    WiiMemory() : mMem1(new u8[MEM1_SIZE + 8]()), mMem2(new u8[MEM2_SIZE + 8]()), mLc(new u8[LOCKED_CACHE_SIZE + 8]()) {}
+    WiiMemory() : mMem1(new u8[MEM1_SIZE + 8]()), mMem2(new u8[MEM2_SIZE + 8]()), mLc(new u8[LOCKED_CACHE_SIZE + 8]()) {
+        // The region table region() reads, by the address's top nibble: 8/C -> MEM1, 9/D -> MEM2,
+        // E -> locked cache, 0/1 -> physical MEM1/MEM2 (real-mode accesses). Everything else is unmapped.
+        for (u32 n : {0x0u, 0x8u, 0xCu}) mRegBase[n] = mMem1.get(), mRegSize[n] = MEM1_SIZE;
+        for (u32 n : {0x1u, 0x9u, 0xDu}) mRegBase[n] = mMem2.get(), mRegSize[n] = MEM2_SIZE;
+        mRegBase[0xE] = mLc.get(), mRegSize[0xE] = LOCKED_CACHE_SIZE;
+    }
 
     // Hardware registers (0xCC/0xCD) and the CPU's direct EFB window (0xC8: GXPeek*/GXPoke*).
     static bool isMmio(u32 a) { return (a & 0xFE000000u) == 0xCC000000u || (a & 0xFF000000u) == 0xC8000000u; }
@@ -125,34 +131,72 @@ public:
         return base + off;
     }
 
-    u8 read8(u32 a) const { return isMmio(a) ? static_cast<u8>(mmioRead(a, 1)) : *translate(a); }
-    u16 read16(u32 a) const { return isMmio(a) ? static_cast<u16>(mmioRead(a, 2)) : bswap16(load<u16>(a)); }
-    u32 read32(u32 a) const { return isMmio(a) ? mmioRead(a, 4) : bswap32(load<u32>(a)); }
+    // Host pointer for the guest instruction word at addr, or nullptr unless all four bytes are
+    // mapped (isMapped(addr, 4); never MMIO): the interpreter's instruction fetch.
+    const u8* codePtr(u32 addr) const {
+        const u32 n = addr >> 28, off = addr & 0x0FFFFFFFu;
+        return off + 4 <= mRegSize[n] ? mRegBase[n] + off : nullptr;
+    }
+
+    // RAM is looked up first: the MMIO windows (0xC8/0xCC/0xCD) lie past the end of every region,
+    // so an address is RAM or MMIO, never both, and RAM (nearly every access) takes one table lookup.
+    u8 read8(u32 a) const {
+        if (const u8* p = ram(a)) return *p;
+        return isMmio(a) ? static_cast<u8>(mmioRead(a, 1)) : *translate(a);
+    }
+    u16 read16(u32 a) const {
+        if (const u8* p = ram(a)) return bswap16(loadAt<u16>(p));
+        return isMmio(a) ? static_cast<u16>(mmioRead(a, 2)) : bswap16(load<u16>(a));
+    }
+    u32 read32(u32 a) const {
+        if (const u8* p = ram(a)) return bswap32(loadAt<u32>(p));
+        return isMmio(a) ? mmioRead(a, 4) : bswap32(load<u32>(a));
+    }
     u64 read64(u32 a) const {
+        if (const u8* p = ram(a)) return bswap64(loadAt<u64>(p));
         return isMmio(a) ? (static_cast<u64>(mmioRead(a, 4)) << 32) | mmioRead(a + 4, 4) : bswap64(load<u64>(a));
     }
     f32 read_f32(u32 a) const { return std::bit_cast<f32>(read32(a)); }
     f64 read_f64(u32 a) const { return std::bit_cast<f64>(read64(a)); }
 
     void write8(u32 a, u8 v) {
+        if (u8* p = ram(a)) {
+            *p = v;
+            return;
+        }
         if (isMmio(a)) {
             return mmioWrite(a, v, 1);
         }
         *translate(a) = v;
     }
     void write16(u32 a, u16 v) {
+        if (u8* p = ram(a)) {
+            const u16 be = bswap16(v);
+            std::memcpy(p, &be, sizeof be);
+            return;
+        }
         if (isMmio(a)) {
             return mmioWrite(a, v, 2);
         }
         store<u16>(a, bswap16(v));
     }
     void write32(u32 a, u32 v) {
+        if (u8* p = ram(a)) {
+            const u32 be = bswap32(v);
+            std::memcpy(p, &be, sizeof be);
+            return;
+        }
         if (isMmio(a)) {
             return mmioWrite(a, v, 4);
         }
         store<u32>(a, bswap32(v));
     }
     void write64(u32 a, u64 v) {
+        if (u8* p = ram(a)) {
+            const u64 be = bswap64(v);
+            std::memcpy(p, &be, sizeof be);
+            return;
+        }
         if (isMmio(a)) {
             mmioWrite(a, static_cast<u32>(v >> 32), 4);
             return mmioWrite(a + 4, static_cast<u32>(v), 4);
@@ -203,34 +247,24 @@ private:
         mMmio->mmioWrite(a, v, size);
     }
 
-    // Region lookup by the top nibble: 8/C -> MEM1, 9/D -> MEM2, E -> locked cache.
+    // Region lookup by the top nibble (the table set up in the constructor): 0/8/C -> MEM1,
+    // 1/9/D -> MEM2, E -> locked cache; the offset is the low 28 bits.
     u8* region(u32 addr, u32& off, u32& size) const {
-        switch (addr >> 28) {
-        case 0x0:  // physical MEM1 (real-mode accesses: BAT setup, exception prologues)
-            off = addr;
-            size = MEM1_SIZE;
-            return off < MEM1_SIZE ? mMem1.get() : nullptr;
-        case 0x1:  // physical MEM2
-            off = addr & 0x0FFFFFFF;
-            size = MEM2_SIZE;
-            return off < MEM2_SIZE ? mMem2.get() : nullptr;
-        case 0xE:
-            off = addr & 0x0FFFFFFF;
-            size = LOCKED_CACHE_SIZE;
-            return off < LOCKED_CACHE_SIZE ? mLc.get() : nullptr;
-        case 0x8:
-        case 0xC:
-            off = addr & 0x0FFFFFFF;
-            size = MEM1_SIZE;
-            return off < MEM1_SIZE ? mMem1.get() : nullptr;
-        case 0x9:
-        case 0xD:
-            off = addr & 0x0FFFFFFF;
-            size = MEM2_SIZE;
-            return off < MEM2_SIZE ? mMem2.get() : nullptr;
-        default:
-            return nullptr;
-        }
+        const u32 n = addr >> 28;
+        off = addr & 0x0FFFFFFFu;
+        size = mRegSize[n];
+        return off < size ? mRegBase[n] : nullptr;
+    }
+    // The host byte for a RAM address (MEM1, MEM2, locked cache), or nullptr (MMIO or unmapped).
+    u8* ram(u32 addr) const {
+        const u32 n = addr >> 28, off = addr & 0x0FFFFFFFu;
+        return off < mRegSize[n] ? mRegBase[n] + off : nullptr;
+    }
+    template <typename T>
+    static T loadAt(const u8* p) {
+        T v;
+        std::memcpy(&v, p, sizeof(T));
+        return v;
     }
 
     void check(u32 addr, u32 len) const {
@@ -255,6 +289,8 @@ private:
     std::unique_ptr<u8[]> mMem2;
     std::unique_ptr<u8[]> mLc;
     MmioHandler* mMmio = nullptr;
+    u8* mRegBase[16] = {};
+    u32 mRegSize[16] = {};
 };
 
 }  // namespace g2c

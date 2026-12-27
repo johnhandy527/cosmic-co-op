@@ -67,6 +67,19 @@ For device testing, generate a separate Xcode build with signing enabled, a bund
 
 Launch the signed app once, then open **Files > On My iPhone/iPad > Cosmic Co-op**. Copy your own USA SB4E01 disc image there as `game.rvz`; return to the app and tap **Import game.rvz**. Alternatively, copy your extracted disc as a folder named `game_data` with `sys` and `files` directly inside it, then relaunch. The workflow never takes a game image or bundles lifted game code.
 
+## iOS performance
+
+The iOS app runs all of the game's PowerPC code in the interpreter: iOS gives apps no JIT, and the existing block compiler emits x86-64 only. Busy scenes can still run below 60 FPS (in slow motion), depending on the device and scene. These changes reduce CPU and presentation overhead; the performance line below shows whether the guest CPU or graphics are still limiting the rate.
+
+- **Faster interpreter.** The instruction loop has the decoder inlined (no call per instruction), one region-table lookup per fetch and per RAM access, the timebase tick without a division, and no library call in paired-single loads and stores of floats. `tools/interp_selftest.cpp` checks known-answer programs and a random-instruction digest; `--bench` measures the host's interpreter speed.
+- **Steady 60 presentation on ProMotion iPads.** The default path targets a 1/60 s minimum picture duration (`presentDrawable:afterMinimumDuration:`, `tools/patch_sdl_metal.py`), and the unchanged-picture loop waits instead of spinning. A 120 Hz display can therefore show each picture for two refreshes when the game and GPU keep up. A frame rate setting above 60 lifts this pacing limit.
+- **Resolution 720p by default.** "Match window" on an iPad meant up to 4x the Wii's lines, and its automatic step-down reacted to the slow CPU as if the GPU were the problem. Existing settings that still have "Match window" move to 720p once; every choice stays in Settings.
+- **Audio without gaps.** A deeper queue (120 ms, up to 400 ms), and when the game makes its audio slower than real time it is time-stretched to the game's speed at its own pitch (`runtime/audio_stretch.cpp`) instead of running dry. `G2C_AUDIO_STRETCH=0/1` turns this off or on (on any platform).
+- **Performance cores.** The game, GX command and GX worker threads ask for the user-interactive quality of service, so iOS keeps them on the performance cores.
+- **Where the time goes.** With **Settings > FPS counter** on, a second line shows, per guest frame: `Game NN%` (speed against 60 VI frames a second), `CPU` (the game's code, in ms; 16.7 ms is the whole budget), `GX` (the GX worker), `wait` (the CPU waiting for that worker), `GPU` (waiting for the GPU), audio `gaps` that second and the stretch factor `xN.NN`. `log.txt` gets the same as a `[perf]` line every ten seconds of play. A large `CPU` figure means the interpreter is the limit; a large `wait` or `GX` means graphics are. `G2C_PERF_OVERLAY=1` shows the line on desktop builds too.
+
+An arm64 JIT for devices where a debugger enables JIT (StikDebug, LiveContainer) is not included: the block compiler is about 1,900 lines of x86-64 code generation without a portable layer, so it would be a second backend, not a port.
+
 ## Build and check desktop clients
 
 Windows uses the [existing build instructions](../README.md#building-from-source). For macOS, install Xcode and build `spirv-cross` with the helper above. For Linux, install the C++ toolchain, CMake, Python 3, SDL build dependencies for X11 or Wayland, and a Vulkan driver for play. Use `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0` on macOS.

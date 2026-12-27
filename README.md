@@ -41,7 +41,7 @@ The recommended column is what the game has been played on: a gaming laptop with
 
 <!-- coderabbit-ai-generated-section:v1:47ff016f39f3c4824dd06fc4963ec54ca1af5995e99a1463d9aebf44e8f29d72 -->
 
-Windows is the existing release platform. Experimental source builds for Linux, macOS, and iOS (arm64) are described in [Apple builds and crossplay](docs/APPLE_BUILDS.md). The iOS workflow produces an unsigned IPA for build verification.
+Windows is the existing release platform. Experimental source builds for Linux, macOS, and iOS (arm64) are described in [Apple builds and crossplay](docs/APPLE_BUILDS.md). The iOS workflow produces an unsigned IPA for build verification. On iOS the game's code runs in an interpreter, so busy scenes can run below full speed; see [iOS performance](docs/APPLE_BUILDS.md#ios-performance) for the optimizations and how to read the performance line.
 
 <!-- /coderabbit-ai-generated:v1 -->
 
