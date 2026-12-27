@@ -521,16 +521,16 @@ std::string CoopNet::name() {
 std::vector<u8> CoopNet::encodeQol() const {
     Writer w;
     w.u8_(kMsgQol);
-    for (const auto& v : mSentQol) w.u8_(static_cast<u8>(v.load(std::memory_order_relaxed)));
+    for (int i = 0; i < kQolWireCount; i++) w.u8_(static_cast<u8>(mSentQol[i].load(std::memory_order_relaxed)));  // (the rest are each player's own)
     return w.b;
 }
 
 void CoopNet::setHostQol(const std::array<int, kQolCount>& values) {
     if (mMode != CoopStatus::Mode::Hosting) return;
     bool same = true;
-    for (int i = 0; i < kQolCount; i++) same &= mSentQol[i].load(std::memory_order_relaxed) == values[i];
+    for (int i = 0; i < kQolWireCount; i++) same &= mSentQol[i].load(std::memory_order_relaxed) == values[i];
     if (same) return;
-    for (int i = 0; i < kQolCount; i++) mSentQol[i].store(values[i], std::memory_order_relaxed);
+    for (int i = 0; i < kQolWireCount; i++) mSentQol[i].store(values[i], std::memory_order_relaxed);
     broadcastExcept(nullptr, static_cast<u8>(CoopChannel::Session), encodeQol(), true);
 }
 
@@ -1017,7 +1017,7 @@ void CoopNet::receive(ENetPeer* from, u8 channel, const u8* data, std::size_t si
         mSaveFile = std::clamp<int>(file, 1, 3), mSaveArrived = true;
         say("[coop] the host's save came: file %d, %u bytes\n", mSaveFile, n);
     } else if (type == kMsgQol) {
-        for (int i = 0; i < kQolCount; i++) {
+        for (int i = 0; i < kQolWireCount; i++) {
             const int v = r.u8_();
             if (!r.ok || !qolHostDecides(i) || v >= kQolTable[i].count) continue;
             if (mHostQol[i].exchange(v) != v) say("[qol] host: %s = %s\n", kQolTable[i].key, kQolTable[i].ids[v]);

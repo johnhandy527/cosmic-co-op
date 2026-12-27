@@ -342,6 +342,39 @@ public:
         std::lock_guard<std::mutex> g(mCoopPartyLock);
         return mCoopPartyView;
     }
+    // Time Attack (time_attack.cpp, Settings > Gameplay, solo play only): a timer for each star, the
+    // personal bests of this save profile, and the best run's ghost. Set by the frontend before boot:
+    // the folder this profile's records and ghosts go in (empty: none kept).
+    std::filesystem::path timeAttackDir;
+    struct TimeAttackView {
+        u8 phase = 0;            // 0 off (or not in a star's stage), 1 waiting for the start, 2 running, 3 the star grabbed, 4 died (the next try starts with the stage)
+        u32 frames = 0;          // the attempt's game time (60 a second; paused with the game)
+        u32 best = 0;            // this star's personal best before this attempt (0: none yet)
+        u32 result = 0;          // phase 3: the time the star was grabbed in ...
+        u32 beaten = 0;          // ... and the best it was measured against (0: none)
+        bool newBest = false;    // ... and whether it is the new personal best
+        bool ghost = false;      // a ghost of the best runs beside the player
+        std::string galaxy;      // the stage (its file name: "TropicalResortGalaxy") and mission
+        s32 scenario = 0;
+    };
+    // The look the ghost was recorded in (ghost files from version 2): its character (characters.hpp),
+    // Toad's and Yoshi's colours, and for a mod's character (a Custom slot) that mod's folder name and
+    // model archive, to find it again whatever slot it is in now. A version 1 ghost has none: Mario.
+    struct TimeAttackGhostLook {
+        int character = 0;
+        u8 toadColour = 0, yoshiColour = 0;
+        std::string mod, model;
+        // (ghost version 3) the power-up forms' own models the run showed (BeeMario, TeresaLuigi, a
+        // princess's Boo and crown...): the ghost's puppet gets them; empty in older ghosts
+        std::vector<std::string> forms;
+    };
+    TimeAttackView timeAttackView() {
+        std::lock_guard<std::mutex> g(mTimeAttackLock);
+        return mTimeAttackView;
+    }
+    // Time Attack is on (Settings > Gameplay) and this is solo play; and its ghost too.
+    bool timeAttackOn() const { return qolValue(Qol::TimeAttack) != 0 && !(coopNet && coopNet->active()); }
+    bool timeAttackGhostWanted() const { return timeAttackOn() && qolValue(Qol::TimeAttackGhost) != 0; }
     // the host's live choices from the player list: the mode (0 co-op, 1 Hide and Seek; -1 none) and the times in seconds (0: unchanged)
     std::atomic<int> coopPartyWant{-1}, coopPartyHideSet{0}, coopPartySeekSet{0};
     std::atomic<int> coopPartyMapSet{-1};  // the host's map pick from the player list: 0 Random, i + 1 the i-th (-1: none)
@@ -516,6 +549,23 @@ private:
     std::shared_ptr<struct CoopPartyState> mCoopParty;
     std::mutex mCoopPartyLock;
     CoopPartyView mCoopPartyView;
+    // Time Attack (time_attack.cpp). coop_players.cpp calls these from this player's Mario each frame of
+    // solo play: timeAttackWhere when it has read the stage and mission, timeAttackFrame with his pose as
+    // the co-op state would carry it (nullptr: none this frame), and timeAttackGhost for the pose of the
+    // best run's ghost at this point of the attempt (false: none to show).
+    void installTimeAttack();
+    // As the stage loads (puppets are made then): the look of the ghost timeAttackWhere will play for
+    // this stage and mission, read from its file's header (false: no ghost there, or one unreadable).
+    bool timeAttackGhostLook(const std::string& galaxy, s32 scenario, TimeAttackGhostLook& out);
+    void timeAttackWhere(const std::string& galaxy, s32 scenario);
+    u32 timeAttackBestOf(const std::string& galaxy, s32 scenario, s32& star);
+    // (pose->characterId: the character shown, Luigi only once the game plays him)
+    void timeAttackFrame(u32 actor, const PlayerState* pose);
+    bool timeAttackGhost(PlayerState& out);
+    void timeAttackPublish();
+    std::shared_ptr<struct TimeAttackState> mTimeAttack;
+    std::mutex mTimeAttackLock;
+    TimeAttackView mTimeAttackView;
     std::atomic<bool> mBubblePopped{false};   // a teammate popped this player's bubble (their message)
     std::atomic<bool> mBubbleRestart{false};  // a teammate died for good: this player's bubble too
     // a shared-world event of this stage (coop_world.cpp): a bubble popped (the player's id), the

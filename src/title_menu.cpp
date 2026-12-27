@@ -867,13 +867,14 @@ MenuAction TitleMenu::updateWarp(const MenuInput& in, LauncherSettings& settings
     return MenuAction::None;
 }
 
-// In a co-op session the solo-only power-up switcher has no row; joined, neither have the options the
-// host decides for everyone (Odyssey mode, comets, cutscenes...: the host's choice applies).
+// In a co-op session the solo-only options (the power-up switcher, Time Attack) have no row; joined,
+// neither have the options the host decides for everyone (Odyssey mode, comets, cutscenes...: the
+// host's choice applies).
 std::vector<int> TitleMenu::gameplayRows() const {
     const bool session = inSession && inSession();
     std::vector<int> rows;
     for (int q : kQolShown)
-        if (!(session && q == static_cast<int>(Qol::PowerUps)) && !(hostQol && hostQol(q) >= 0)) rows.push_back(q);
+        if (!(session && qolSoloOnly(q)) && !(hostQol && hostQol(q) >= 0)) rows.push_back(q);
     return rows;
 }
 

@@ -72,6 +72,10 @@ void drawCoopNotices(ImDrawList* dl, Machine& machine, ImVec2 g0, ImVec2 g1);
 void drawCoopChat(ImDrawList* dl, Machine& machine, ImVec2 g0, ImVec2 g1, bool& open);
 // In Stars = Race, the right edge of the picture lists every player's stars of this session, most first.
 void drawCoopRaceScoreboard(ImDrawList* dl, Machine& machine, GpuCanvas& canvas, ImVec2 g0, ImVec2 g1);
+// Time Attack (runtime/time_attack.cpp, solo play): at the top right of the picture the attempt's time
+// and the star's personal best; when the star is grabbed, the time against the best (green ahead, red
+// behind) and "New personal best!" in the middle for a few seconds.
+void drawTimeAttackHud(ImDrawList* dl, Machine& machine, ImVec2 g0, ImVec2 g1);
 // Frees the tags' icons (before the canvas goes).
 void releaseCoopTagIcons(GpuCanvas& canvas);
 

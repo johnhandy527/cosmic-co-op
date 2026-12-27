@@ -46,10 +46,17 @@ enum class Qol : int {
     Odyssey,      // a Power Star (not a Grand Star) is kept and saved, and play goes on in the stage
     AudioEffects, // the sound DSP's echo lines, per-voice filters and oscillator voices
     PowerUps,     // Wii Remote 1 and 2 switch power-ups during play (off by default)
-    PauseUnfocused, // the window in the background mutes the game, and in solo play stops it (on by default; last: kMsgQol sends these in order)
+    PauseUnfocused, // the window in the background mutes the game, and in solo play stops it (on by default; last one kMsgQol sends: kQolWireCount)
+    // Each player's own, never on the network (after kQolWireCount):
+    TimeAttack,     // solo speedrun timer per star, personal bests (time_attack.cpp; off by default, solo play only)
+    TimeAttackGhost,// Time Attack: the personal best's run played back as a see-through Mario (on by default)
     Count
 };
 constexpr int kQolCount = static_cast<int>(Qol::Count);
+// The options kMsgQol carries (coop_net.cpp), in order: those up to Pause in background. Options added after
+// it are this player's alone and never sent, so the message (and kCoopProtocol) stays as it is.
+constexpr int kQolWireCount = static_cast<int>(Qol::PauseUnfocused) + 1;
+static_assert(kQolWireCount == 29, "kMsgQol carries 29 options at protocol 27: a new option goes after PauseUnfocused");
 
 struct QolInfo {
     const char* key;        // settings.ini key
@@ -96,6 +103,8 @@ inline constexpr std::array<QolInfo, kQolCount> kQolTable = {{
     {"audio_effects", "Audio effects", {"on", "off"}, {"On", "Off"}, 2, 0},
     {"powerup_switcher", "Power-up switcher", {"off", "on"}, {"Off", "On"}, 2, 0},
     {"pause_unfocused", "Pause in background", {"off", "on"}, {"Off", "On"}, 2, 1},  // on by default
+    {"time_attack", "Time Attack", {"off", "on"}, {"Off", "On"}, 2, 0},
+    {"time_attack_ghost", "Time Attack ghost", {"off", "on"}, {"Off", "On"}, 2, 1},  // on by default (used only with Time Attack on)
 }};
 
 // The Settings > Gameplay page's explanation line for each option, in table order.
@@ -128,7 +137,9 @@ inline constexpr std::array<const char*, kQolCount> kQolHelp = {{
     "Grabbing a Power Star saves it and lets you keep exploring the stage; leave from the pause menu. Grand Stars end the stage as usual.",
     "The game's echo (reverb), muffling filters (underwater, distance) and synthesized tones. Off plays every sound dry, as before.",
     "Press 2 (or 1) during play to switch to the next (or previous) power-up: Normal, Fire, Ice (only with its files added as a mod), Bee, Spring, Boo, Cloud, Rock, Flying and Rainbow Star. Applies when a stage starts. Solo play only: it's off while you host or join co-op.",
-    "Clicking another window pauses the game and its sound until you come back. In co-op the game keeps running (the others still play) and only goes quiet."
+    "Clicking another window pauses the game and its sound until you come back. In co-op the game keeps running (the others still play) and only goes quiet.",
+    "A timer for each star: it starts when you get control in the stage and stops when you grab the star. Your best time for each star is kept per save. Solo play only: it's off while you host or join co-op.",
+    "With Time Attack on, your best run of the star plays back beside you as a see-through Mario. It can't touch you or anything in the stage."
 }};
 
 inline const QolInfo& qolInfo(Qol q) { return kQolTable[static_cast<int>(q)]; }
@@ -144,7 +155,7 @@ constexpr bool qolAlwaysOn(int i) {
     return false;
 }
 // The power-up switcher (CMake G2C_POWERUP_SWITCHER, on by default) works in solo play only: hosting
-// or joined it is off and its Settings row is hidden.
+// or joined it is off and its Settings row is hidden. So does Time Attack (both its rows: qolSoloOnly).
 #ifdef G2C_POWERUP_SWITCHER
 inline constexpr bool kPowerUpSwitcher = true;
 #else
@@ -156,6 +167,9 @@ inline std::atomic<int> gPowerUpPick{-1};
 inline std::atomic<std::uint32_t> gPowerUpModes{0};
 inline std::atomic<std::uint64_t> gPowerUpTick{0};
 inline std::atomic<int> gPowerUpNow{0};
+constexpr bool qolSoloOnly(int i) {
+    return i == static_cast<int>(Qol::PowerUps) || i == static_cast<int>(Qol::TimeAttack) || i == static_cast<int>(Qol::TimeAttackGhost);
+}
 constexpr bool qolHidden(int i) { return qolAlwaysOn(i) || (!kPowerUpSwitcher && i == static_cast<int>(Qol::PowerUps)); }
 // The options the Gameplay page shows, in table order.
 inline constexpr int kQolShownCount = [] {

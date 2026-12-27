@@ -84,3 +84,28 @@ jobs:
           name: Galaxy2Coop-iOS-unsigned
           path: dist/Galaxy2Coop-iOS-unsigned.ipa
           if-no-files-found: error
+
+  # A link SideInstaller (or Safari) can open without a GitHub sign-in: every run that is not a
+  # pull request replaces the rolling "ios-latest" pre-release with this run's IPA, at
+  # https://github.com/<owner>/<repo>/releases/download/ios-latest/Galaxy2Coop-iOS-unsigned.ipa
+  publish-ipa:
+    name: Publish rolling iOS pre-release
+    needs: ios-ipa
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Galaxy2Coop-iOS-unsigned
+      - name: Replace the ios-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete ios-latest --yes --cleanup-tag || true
+          gh release create ios-latest Galaxy2Coop-iOS-unsigned.ipa --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "iOS build (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})" \
+            --notes "Unsigned iOS IPA from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Sign it with SideInstaller (Custom .ipa, paste this asset's link) or your own certificate. You need your own USA SB4E01 game image."

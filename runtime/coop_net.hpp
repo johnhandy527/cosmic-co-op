@@ -171,6 +171,29 @@ inline const char* const kCoopBooArchives[] = {"TeresaMario", "TeresaLuigi"};
 // model of their own: made mid-stage beside the puppet's own one, a second actor of that model data
 // wasn't drawn)
 inline const char* const kCoopSlotArchives[] = {"Mario", "Luigi", "TeresaMario", "TeresaLuigi", "Teresa", "RockMario", "RockLuigi", "Kinopio", "ScoreAttackMan"};
+// ... and the whole-body power-up models only Time Attack's ghost gets a copy of (Coop<name>, as
+// kCoopBodyArchives): it is made see-through, so it can't share the player's own Bee or Cloud model data.
+// (Co-op's puppets keep the disc's: they aren't painted or made see-through.)
+inline const char* const kCoopGhostArchives[] = {"BeeMario", "BeeLuigi", "CloudMario", "CloudLuigi"};
+// ... and the power-up forms' accessories, models of their own the game hangs on Mario's skeleton (not
+// sent: puppets and Time Attack's ghost derive them from the form and pose, coop_players.cpp
+// poseAccessories): Bee's wings (MarioActor's "B-WING" MarioParts, on Spine2, playing Wait / Fly /
+// FlyWait / FlyFall) and Cloud's cloud cap (CloudMarioHat, on CapPosition; Luigi has his own). A copy
+// per player slot (coopCostumeArchive), as kCoopSlotArchives: the wings' visibility animation (BVA) is
+// set on the model data's shapes, which every model made from it shares, and the ghost's is see-through.
+inline const char* const kCoopAccessoryArchives[] = {"BeeMarioWing", "CloudMarioCap", "CloudLuigiCap"};
+inline const char* coopAccessoryArchive(int playerMode, bool luigi) {
+    switch (playerMode) {
+    case 4: return "BeeMarioWing";  // (Luigi's Bee wears Mario's wings: MarioActor::initBeeMario)
+    case 12: return luigi ? "CloudLuigiCap" : "CloudMarioCap";
+    default: return nullptr;
+    }
+}
+inline bool isCoopAccessory(const std::string& a) {
+    for (const char* x : kCoopAccessoryArchives)
+        if (a == x) return true;
+    return false;
+}
 inline constexpr const char* kCoopBubbleArchive = "WaterBullet";
 // ... in a character's colour (coop_yoshi_patch.cpp tints a copy for each: Mario red, Luigi green...)
 inline std::string coopBubbleArchive(int character) { return "CoopWaterBullet" + std::to_string(character); }

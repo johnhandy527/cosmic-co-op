@@ -677,6 +677,7 @@ void Machine::installHle() {
     installDebugWarp();
     installSaveGuard();
     installFileSelectBack();
+    installTimeAttack();  // (before installQol: a star kept by Odyssey mode or non-stop Green Stars takes its touch over there)
     installQol();
     loadTexturePack();
     installCharacters();

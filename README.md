@@ -12,7 +12,7 @@ It is in beta. Expect bugs, and please report them.
 
 - Online co-op with room codes. One player hosts and gets a six-letter code, and the others type it in to join. Nobody has to forward ports or type an IP address.
 - Public sessions. A host can list their game, and anyone can join it from the Join page.
-- Eleven characters: Mario, Luigi, Princess Luigi, Wario, Waluigi, Toad, Peach, Daisy, Rosalina, Yoshi and the Chimp. Each one has its own look for every power-up, and their own voice.
+- Eleven characters: Mario, Luigi, Princess Luigi, Wario, Waluigi, Toad, Peach, Daisy, Rosalina, Yoshi and the Chimp. Each one has its own look for every power-up, and their own voice. In co-op your friends see your power-ups too, Bee's wings (flapping as you fly) and Cloud's cloud cap included.
 - Hide and Seek (early version). Tick Party > Hide and Seek on the Host page: one player seeks, the others hide, and a caught hider seeks too. The host picks the map in the Tab list (15 galaxies, unlocked or not, or Random) and who seeks next (a player they choose, or by a rule: Random, First caught or Last hider), then starts each round there. In a round nobody talks, galaxy intros skip, every Launch Star and Sling Star is already out, bosses stay asleep, the clock is the comet timer's (with its ticking), and the round ends with the game's race win or lose music.
 - A shared world. Switches, Power Stars, coins, Comet Medals, enemies and bosses are the same for everyone in the stage. With the host's Stars setting on Race, only the player who grabs a star gets it, and a scoreboard on the right of the screen shows each player's stars.
 - Everyone goes where they like, and the World Map shows which galaxy each friend is in.
@@ -68,6 +68,17 @@ With the Discord app open, your Discord profile shows what you play (the galaxy,
 Settings for the session (players, port, LAN play by IP address, your own room server) are in the Advanced section of the co-op pages. Most people never need it.
 
 ![Host and Join](docs/screenshots/host_page.jpg)
+
+## Time Attack
+
+A speedrun timer for solo play. Turn it on in Settings > Gameplay > Time Attack (it's off by default, and it's off while you host or join co-op).
+
+- The timer starts when you get control in a star's stage (after the galaxy's fly-in and the mission's opening) and stops the moment you grab the Power Star, Grand Star or Green Star. It counts game time, so it stops while the game is paused.
+- The time and your best for that star show at the top right. When you grab the star you see how far ahead (green) or behind (red) your best you were, and "New personal best!" when you beat it.
+- A death ends the attempt. Restarting the stage (from the pause menu, or after a death) starts a new one.
+- Your bests are kept for each save, in `saves/time_attack/<save>/records.txt` next to the app.
+- Ghost: with Settings > Gameplay > Time Attack ghost on (it is by default), your best run plays back beside you, see-through, in step with your timer. It looks like the character you set that best with (Toad and Yoshi in your colours then, a mod's character if that mod is still on; Fire and Flying suits and costume power-up colours show too), and it takes the same power-up forms you did: Bee, Boo, Spring, Cloud and Rock show as they do for a friend in co-op (Bee Mario, Wario's Boo, a costume in the Spring coil or the Rock helmet, a princess's Boo with her crown), with Bee's wings flapping as you flew and Cloud's cloud cap on its head. If that character's model isn't available (say the mod is off now), or the ghost was saved before this, it's a see-through Mario; a ghost saved before power-up forms were recorded shows its plain body in those forms, and one saved before the wings and cloud cap shows them only on Mario or Luigi. It can't touch you or anything in the stage. A ghost is saved with each new best (in `saves/time_attack/<save>/ghosts`).
+- Turning Time Attack on or off takes effect from the next stage you enter.
 
 ## Running your own room server
 
