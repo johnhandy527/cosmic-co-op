@@ -48,6 +48,7 @@ add_library(g2c_guest_cpu STATIC
     runtime/dispatch.cpp
     runtime/dol.cpp
     runtime/ppc/interpreter.cpp
+    runtime/ppc/icube_interpreter.cpp
     ${G2C_PPC_JIT_SOURCE})
 target_include_directories(g2c_guest_cpu PUBLIC runtime)
 if(G2C_ENABLE_PPC_JIT)
@@ -66,6 +67,8 @@ if(G2C_SELF_TESTS AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_executable(g2c_interp_selftest tools/interp_selftest.cpp)
     target_link_libraries(g2c_interp_selftest PRIVATE g2c_guest_cpu)
     add_test(NAME interp-selftest COMMAND g2c_interp_selftest --cases 50000)
+    add_test(NAME interp-selftest-icube COMMAND g2c_interp_selftest --cases 50000)
+    set_tests_properties(interp-selftest-icube PROPERTIES ENVIRONMENT "G2C_ICUBE_INTERPRETER=1")
     add_executable(g2c_audio_stretch_test tools/audio_stretch_test.cpp runtime/audio_stretch.cpp)
     target_include_directories(g2c_audio_stretch_test PRIVATE runtime)
     add_test(NAME audio-stretch COMMAND g2c_audio_stretch_test)

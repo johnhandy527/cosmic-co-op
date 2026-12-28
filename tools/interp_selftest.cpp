@@ -90,6 +90,9 @@ struct Rig {
     Interpreter in{c};
     Rig() {
         c.msr = 0x2000;  // FP on, interrupts off
+        if (const char* icube = std::getenv("G2C_ICUBE_INTERPRETER"); icube && std::string(icube) == "1") {
+            in.enableICubeInterpreter(true);
+        }
         if (gWithJit) in.enableJit(true);
     }
     void load(u32 at, const std::vector<u32>& p) {

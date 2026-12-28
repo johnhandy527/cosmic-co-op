@@ -20,6 +20,7 @@ namespace g2c {
 using HookFn = std::function<bool(CpuContext&)>;
 
 class Jit;
+class ICubeInterpreter;
 
 // True for instructions that need MSR[FP] (FP/paired-single arithmetic, loads and stores).
 bool isFpWord(u32 w);
@@ -40,6 +41,10 @@ public:
     // for hooked addresses and instructions the JIT hands back.
     void enableJit(bool on);
     Jit* jit() { return mJit.get(); }
+    // Portable iCube-style cached interpreter. It is used when no x86-64 JIT is active;
+    // G2C_ICUBE_INTERPRETER=0 selects the original instruction loop instead.
+    void enableICubeInterpreter(bool on);
+    ICubeInterpreter* icubeInterpreter() { return mICube.get(); }
     // One instruction for the JIT's fallback path: like step() without the hook check, the
     // retired-instruction count or fault propagation. False (c.pc = pc) if it did not complete.
     bool execForJit(u32 w, u32 pc);
@@ -124,6 +129,8 @@ private:
     bool mStatsOn = false;
     Stats mStats;
     std::unique_ptr<Jit> mJit;
+    std::unique_ptr<ICubeInterpreter> mICube;
+    friend class ICubeInterpreter;
     void advanceTime(u64 before);
 };
 
