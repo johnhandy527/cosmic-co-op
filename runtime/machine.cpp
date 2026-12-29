@@ -122,10 +122,15 @@ Machine::Machine() : mMem(std::make_unique<WiiMemory>()) {
     mCpu = std::make_unique<CpuContext>(*mMem);
     mInterp = std::make_unique<Interpreter>(*mCpu);
     mInterp->setExternalInterruptLine([this] { return mMmio.externalInterruptPending(); });
-    // Phase 5 JIT (x86-64), on by default; G2C_JIT=0 runs the pure interpreter.
+    // Phase 5 JIT (x86-64), on by default. Interpreter-only targets use the portable iCube-style
+    // cached backend; G2C_JIT=0 and G2C_ICUBE_INTERPRETER=0 select the original interpreter.
     {
         const char* j = std::getenv("G2C_JIT");
-        mInterp->enableJit(!(j && std::string(j) == "0"));
+        const bool jitOff = j && std::string(j) == "0";
+        mInterp->enableJit(!jitOff);
+        const char* icube = std::getenv("G2C_ICUBE_INTERPRETER");
+        const bool useICube = !(icube && std::string(icube) == "0");
+        if (jitOff || !G2C_HAS_PPC_JIT) mInterp->enableICubeInterpreter(useICube);
     }
     // The JIT's stores to the gather pipe skip the MMIO call (G2C_JIT_GATHER=0: every one calls it).
     if (const char* gp = std::getenv("G2C_JIT_GATHER"); !(gp && std::string(gp) == "0")) mCpu->gatherFast = &mMmio.gatherFast();

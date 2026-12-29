@@ -78,6 +78,14 @@ struct GuestFault {
     u32 addr;
 };
 
+// Optional observer for writes which reach guest RAM. The interpreter uses it to invalidate cached
+// instruction blocks without treating every data write as a code-cache flush.
+class WriteObserver {
+public:
+    virtual ~WriteObserver() = default;
+    virtual void onGuestWrite(u32 addr, u32 len) = 0;
+};
+
 class WiiMemory {
 public:
     static constexpr u32 MEM1_SIZE = 24u * 1024 * 1024;
@@ -98,6 +106,13 @@ public:
     // Hardware registers (0xCC/0xCD) and the CPU's direct EFB window (0xC8: GXPeek*/GXPoke*).
     static bool isMmio(u32 a) { return (a & 0xFE000000u) == 0xCC000000u || (a & 0xFF000000u) == 0xC8000000u; }
     void setMmio(MmioHandler* h) { mMmio = h; }
+
+    WriteObserver* setWriteObserver(WriteObserver* observer) {
+        WriteObserver* previous = mWriteObserver;
+        mWriteObserver = observer;
+        return previous;
+    }
+    WriteObserver* writeObserver() const { return mWriteObserver; }
 
     WiiMemory(const WiiMemory&) = delete;
     WiiMemory& operator=(const WiiMemory&) = delete;
@@ -162,17 +177,20 @@ public:
     void write8(u32 a, u8 v) {
         if (u8* p = ram(a)) {
             *p = v;
+            noteWrite(a, 1);
             return;
         }
         if (isMmio(a)) {
             return mmioWrite(a, v, 1);
         }
         *translate(a) = v;
+        noteWrite(a, 1);
     }
     void write16(u32 a, u16 v) {
         if (u8* p = ram(a)) {
             const u16 be = bswap16(v);
             std::memcpy(p, &be, sizeof be);
+            noteWrite(a, 2);
             return;
         }
         if (isMmio(a)) {
@@ -184,6 +202,7 @@ public:
         if (u8* p = ram(a)) {
             const u32 be = bswap32(v);
             std::memcpy(p, &be, sizeof be);
+            noteWrite(a, 4);
             return;
         }
         if (isMmio(a)) {
@@ -195,6 +214,7 @@ public:
         if (u8* p = ram(a)) {
             const u64 be = bswap64(v);
             std::memcpy(p, &be, sizeof be);
+            noteWrite(a, 8);
             return;
         }
         if (isMmio(a)) {
@@ -212,6 +232,7 @@ public:
         }
         check(dst, len);
         std::memcpy(translate(dst), src, len);
+        noteWrite(dst, len);
     }
 
     void copy_out(void* dst, u32 src, u32 len) const {
@@ -228,6 +249,7 @@ public:
         }
         check(dst, len);
         std::memset(translate(dst), value, len);
+        noteWrite(dst, len);
     }
 
     // Unmapped guest access (a DSI on hardware): thrown so the CPU core can stop cleanly.
@@ -267,6 +289,10 @@ private:
         return v;
     }
 
+    void noteWrite(u32 addr, u32 len) {
+        if (mWriteObserver) mWriteObserver->onGuestWrite(addr, len);
+    }
+
     void check(u32 addr, u32 len) const {
         if (!isMapped(addr, len)) {
             fault(addr);
@@ -283,12 +309,14 @@ private:
     template <typename T>
     void store(u32 a, T v) {
         std::memcpy(translate(a), &v, sizeof(T));
+        noteWrite(a, sizeof(T));
     }
 
     std::unique_ptr<u8[]> mMem1;
     std::unique_ptr<u8[]> mMem2;
     std::unique_ptr<u8[]> mLc;
     MmioHandler* mMmio = nullptr;
+    WriteObserver* mWriteObserver = nullptr;
     u8* mRegBase[16] = {};
     u32 mRegSize[16] = {};
 };

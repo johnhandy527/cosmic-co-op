@@ -703,6 +703,13 @@ std::vector<std::unique_ptr<WiiTransport>> WiiRemote::open() {
         found.push_back(std::make_unique<SimTransport>(sim));
         return found;
     }
+#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS)
+    // SDL's Apple HID backend only exposes Steam Controller devices. A classic
+    // Wii Remote cannot be probed here, and doing so needlessly touches SDL HID
+    // during iOS startup. Supported Bluetooth pads use GameController instead;
+    // G2C_WIIMOTE_SIM above remains available for the parser/self-tests.
+    return found;
+#endif
     static bool hidReady = SDL_hid_init() == 0;
     if (!hidReady) return found;
     SDL_hid_device_info* list = SDL_hid_enumerate(kVendor, 0);

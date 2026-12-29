@@ -1,5 +1,6 @@
 #include "interpreter.hpp"
 
+#include "icube_interpreter.hpp"
 #include "dispatch.hpp"
 #include "jit.hpp"
 #include "recomp_helpers.hpp"
@@ -76,6 +77,11 @@ void Interpreter::enableJit(bool on) {
 #endif
 }
 
+void Interpreter::enableICubeInterpreter(bool on) {
+    if (on && !mICube) mICube = std::make_unique<ICubeInterpreter>(*this);
+    if (!on) mICube.reset();
+}
+
 bool Interpreter::isHooked(u32 addr) const { return inCode(addr) && mHookFlag[(addr - kCodeBase) / 4]; }
 
 void Interpreter::syncTimeForJit() {
@@ -105,6 +111,11 @@ bool Interpreter::execForJit(u32 w, u32 pc) {
         const u32 a = (w >> 16) & 31, b = (w >> 11) & 31;
         const u32 ea = ((a ? c.gpr[a] : 0) + c.gpr[b]) & ~31u;
         mJit->invalidateRange(ea, 32);
+    }
+    if ((w >> 26) == 31 && ((w >> 1) & 0x3FF) == 982 && mICube) {
+        const u32 a = (w >> 16) & 31, b = (w >> 11) & 31;
+        const u32 ea = ((a ? c.gpr[a] : 0) + c.gpr[b]) & ~31u;
+        mICube->invalidateRange(ea, 32);
     }
     return true;
 }
@@ -165,6 +176,7 @@ void Interpreter::setHook(u32 addr, HookFn fn) {
     mHookMap[addr].fn = std::move(fn);
     mHookFlag[(addr - kCodeBase) / 4] = 1;
     if (mJit) mJit->invalidateAll();
+    if (mICube) mICube->invalidateRange(addr, 4);
 }
 
 void Interpreter::clearHook(u32 addr) {
@@ -173,6 +185,7 @@ void Interpreter::clearHook(u32 addr) {
     }
     mHookMap.erase(addr);
     mHookFlag[(addr - kCodeBase) / 4] = 0;
+    if (mICube) mICube->invalidateRange(addr, 4);
 }
 
 void Interpreter::exception(u32 vector, u32 srr0) {
@@ -245,7 +258,10 @@ Interpreter::Stop Interpreter::runInterpreter(u64 maxInsns, u32 stopPc) {
 }
 
 Interpreter::Stop Interpreter::run(u64 maxInsns, u32 stopPc) {
-    if (!mJit) return runInterpreter(maxInsns, stopPc);
+    if (!mJit) {
+        if (mICube) return mICube->run(maxInsns, stopPc);
+        return runInterpreter(maxInsns, stopPc);
+    }
     const u64 end = c.insns + maxInsns;
     while (c.insns < end) {
         if (mHalted) {
@@ -338,6 +354,11 @@ G2C_INTERP_INLINE bool Interpreter::step() {
         mBadWord = w;
         c.pc = pc;
         return false;
+    }
+    if (mICube && (w >> 26) == 31 && ((w >> 1) & 0x3FF) == 982) {
+        const u32 a = (w >> 16) & 31, b = (w >> 11) & 31;
+        const u32 ea = ((a ? c.gpr[a] : 0) + c.gpr[b]) & ~31u;
+        mICube->invalidateRange(ea, 32);
     }
     c.insns++;
     return true;
@@ -749,6 +770,107 @@ G2C_INTERP_INLINE bool Interpreter::exec(u32 w) {
         default: return false;
         }
     }
+}
+
+
+void ICubeInterpreter::advanceTimeSlow(u64 before, u64& nextTick) {
+    bool tick;
+    if (c.insns == before + 1) {
+        tick = c.insns == nextTick;
+        if (tick) nextTick += Interpreter::kTbDivider;
+    } else {
+        tick = (c.insns % Interpreter::kTbDivider) == 0;
+        nextTick = (c.insns / Interpreter::kTbDivider + 1) * Interpreter::kTbDivider;
+    }
+    if (tick) {
+        c.tb++;
+        c.dec--;
+        if (c.dec < 0 || mInterp.mExtIrq) mInterp.checkInterrupts();
+    }
+}
+
+Interpreter::Stop ICubeInterpreter::run(u64 maxInsns, u32 stopPc) {
+    resetStorageIfNeeded();
+    const u64 end = c.insns + maxInsns;
+    u64 nextTick = (c.insns / Interpreter::kTbDivider + 1) * Interpreter::kTbDivider;
+    while (c.insns < end) {
+        if (mInterp.mHalted) return Interpreter::Stop::Halted;
+        if (c.pc == stopPc) return Interpreter::Stop::StopPc;
+
+        if (auto block = getBlock(c.pc)) {
+            const u32 blockStart = c.pc;
+            const u64 beforeBlock = c.insns;
+            for (const Operation& op : block->ops) {
+                if (!block->valid || c.insns >= end || c.pc == stopPc || mInterp.mHalted) break;
+                // A hook installed after compilation, or the JIT hand-off marker, must retain the
+                // ordinary step() semantics. No cached instruction is allowed to bypass them.
+                if (c.pc != op.pc || mInterp.isHooked(op.pc) || c.pc == mInterp.mHookDeclinedAt) break;
+                if (op.fallback) {
+                    // Keep generic instructions in the block, but use step() for fetching, hooks,
+                    // faults and unimplemented words. This avoids a new cache lookup per instruction.
+                    const u64 before = c.insns;
+                    bool ok = false;
+                    try {
+                        ok = mInterp.step();
+                    } catch (const GuestFault& f) {
+                        char text[96];
+                        std::snprintf(text, sizeof(text), "guest memory fault: unmapped address 0x%08X at pc 0x%08X", f.addr, c.pc);
+                        mInterp.halt(text);
+                        return Interpreter::Stop::Halted;
+                    }
+                    if (!ok) return mInterp.mHalted ? Interpreter::Stop::Halted : Interpreter::Stop::Unimplemented;
+                    advanceTime(before, nextTick);
+                    if (c.pc != op.pc + 4 || !block->valid || mInterp.mHalted) break;
+                    continue;
+                }
+                const u64 before = c.insns;
+                bool ok = false;
+                try {
+                    c.pc = op.pc + 4;
+                    if (mInterp.mStatsOn) mInterp.mStats.steps++;
+                    ok = mInterp.exec(op.word);
+                    if (!ok) {
+                        mInterp.mBadPc = op.pc;
+                        mInterp.mBadWord = op.word;
+                        c.pc = op.pc;
+                        return mInterp.mHalted ? Interpreter::Stop::Halted : Interpreter::Stop::Unimplemented;
+                    }
+                    c.insns++;
+                } catch (const GuestFault& f) {
+                    char text[96];
+                    std::snprintf(text, sizeof(text), "guest memory fault: unmapped address 0x%08X at pc 0x%08X", f.addr, c.pc);
+                    mInterp.halt(text);
+                    return Interpreter::Stop::Halted;
+                }
+                advanceTime(before, nextTick);
+                // Branches, exceptions and invalidation end the cached run. A pending interrupt is
+                // delivered by advanceTime on a timebase tick, as in runInterpreter; delivery moves
+                // the PC, which ends the run here. (Breaking on a merely pending one, e.g. with
+                // MSR[EE] off, only split blocks at every instruction and compiled overlapping ones.)
+                if (c.pc != op.pc + 4 || !block->valid || mInterp.mHalted) break;
+            }
+            if (c.insns != beforeBlock || c.pc != blockStart || mInterp.mHalted || c.pc == stopPc || c.insns >= end) {
+                continue;
+            }
+            // No instruction ran: the first PC became hooked or the block was invalidated between
+            // lookup and execution. Let step() handle it rather than spinning on the same block.
+            block->valid = false;
+        }
+
+        const u64 before = c.insns;
+        bool ok = false;
+        try {
+            ok = mInterp.step();
+        } catch (const GuestFault& f) {
+            char text[96];
+            std::snprintf(text, sizeof(text), "guest memory fault: unmapped address 0x%08X at pc 0x%08X", f.addr, c.pc);
+            mInterp.halt(text);
+            return Interpreter::Stop::Halted;
+        }
+        if (!ok) return mInterp.mHalted ? Interpreter::Stop::Halted : Interpreter::Stop::Unimplemented;
+        advanceTime(before, nextTick);
+    }
+    return Interpreter::Stop::Budget;
 }
 
 }  // namespace g2c

@@ -12,6 +12,15 @@
     <key>CFBundleShortVersionString</key><string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSRequiresIPhoneOS</key><true/>
+    <!-- Game Controller capability: SDL's iOS backend uses GameController for
+         Bluetooth pads such as the Switch Pro Controller. -->
+    <key>GCSupportsControllerUserInteraction</key><true/>
+    <key>GCSupportedGameControllers</key>
+    <array>
+        <dict>
+            <key>ProfileName</key><string>ExtendedGamepad</string>
+        </dict>
+    </array>
     <key>MinimumOSVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
     <key>UILaunchScreen</key><dict/>
     <key>UIFileSharingEnabled</key><true/>
