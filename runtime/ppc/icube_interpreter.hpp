@@ -9,7 +9,7 @@
 
 #include "interpreter.hpp"
 
-#include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -26,7 +26,8 @@ public:
     void invalidateRange(u32 addr, u32 len);
 
     // WiiMemory calls this for writes which actually reach guest RAM. A block is invalidated only
-    // when the write overlaps its guest instruction range (including physical/BAT aliases).
+    // when the write overlaps its guest instruction range (including physical/BAT aliases). A
+    // write to a RAM page that holds no compiled block costs one bitmap test.
     void onGuestWrite(u32 addr, u32 len) override;
 
     u64 blocksCompiled() const { return mBlocksCompiled; }
@@ -41,8 +42,14 @@ private:
     struct Block {
         u32 start = 0;
         u32 end = 0;  // exclusive guest address
+        // [canonStart, canonEnd): the same range in one alias-free RAM address space (MEM1, then
+        // MEM2, then the locked cache), so 0x0/0x8/0xC (and 0x1/0x9/0xD) aliases compare equal.
+        u32 canonStart = 0;
+        u32 canonEnd = 0;
         std::vector<Operation> ops;
         bool valid = true;
+        bool indexed = false;           // in mCurrent and the page index
+        std::size_t currentIndex = 0;   // position in mCurrent, for O(1) removal
     };
 
     Block* compileBlock(u32 pc);
@@ -57,12 +64,8 @@ private:
         Block** cachedSlot = slot(pc);
         Block* cached = cachedSlot ? *cachedSlot : nullptr;
         if (cached && cached->valid) return cached->ops.empty() ? nullptr : cached;
-        Block* previous = cached;
+        if (cached) unindexBlock(cached);  // (already unindexed when a write invalidated it)
         Block* block = compileBlock(pc);
-        if (previous) {
-            auto old = std::find(mCurrent.begin(), mCurrent.end(), previous);
-            if (old != mCurrent.end()) mCurrent.erase(old);
-        }
         if (!block) {
             if (cachedSlot) *cachedSlot = nullptr;
             return nullptr;
@@ -70,9 +73,11 @@ private:
         ++mBlocksCompiled;
         if (!cachedSlot) cachedSlot = &mOther.emplace(pc, block).first->second;
         *cachedSlot = block;
-        mCurrent.push_back(block);
+        indexBlock(block);
         return block->ops.empty() ? nullptr : block;
     }
+    void indexBlock(Block* block);
+    void unindexBlock(Block* block);
     void resetStorageIfNeeded();
     void advanceTime(u64 before, u64& nextTick) {
         // Most instructions do not cross a timebase tick. Keep that common case inline; the
@@ -84,7 +89,17 @@ private:
 
     static bool isCacheable(u32 word);
     static bool isBranch(u32 word);
-    static bool overlaps(u32 blockStart, u32 blockEnd, u32 writeAddr, u32 writeLen);
+
+    // Alias-free RAM addresses and their 4 KiB pages (see Block::canonStart).
+    static constexpr u32 kPageShift = 12;
+    static constexpr u32 kMem1Pages = WiiMemory::MEM1_SIZE >> kPageShift;
+    static constexpr u32 kMem2Pages = WiiMemory::MEM2_SIZE >> kPageShift;
+    static constexpr u32 kLcPages = (WiiMemory::LOCKED_CACHE_SIZE + (1u << kPageShift) - 1) >> kPageShift;
+    static constexpr u32 kPageCount = kMem1Pages + kMem2Pages + kLcPages;
+    // The canonical byte range [canonStart, canonEnd) of guest RAM [addr, addr + len), clamped to
+    // its region; false if addr is not RAM (nothing compiled can live there).
+    static bool canonicalRange(u32 addr, u32 len, u32& canonStart, u32& canonEnd);
+    bool pageHasBlocks(u32 page) const { return (mPageBits[page >> 6] >> (page & 63)) & 1; }
 
     Interpreter& mInterp;
     CpuContext& c;
@@ -92,7 +107,11 @@ private:
     static constexpr u32 kDirectSize = 0x00800000u;
     std::vector<Block*> mDirect;
     std::unordered_map<u32, Block*> mOther;
+    // Live (valid, indexed) blocks, and for each canonical page the live blocks overlapping it.
+    // mPageBits mirrors "mPages[page] is not empty" so ordinary data stores skip the lists.
     std::vector<Block*> mCurrent;
+    std::vector<std::vector<Block*>> mPages;
+    std::vector<u64> mPageBits;
     // Raw cache pointers stay stable while a block is in use. Retired blocks are reclaimed in
     // batches between run slices, never while the runner holds one.
     std::vector<std::unique_ptr<Block>> mStorage;

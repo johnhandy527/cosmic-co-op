@@ -7,18 +7,6 @@ namespace g2c {
 
 namespace {
 
-u32 regionOf(u32 addr) {
-    switch (addr >> 28) {
-    case 0x0:
-    case 0x8:
-    case 0xC: return 0x8;  // MEM1 and its cached/uncached aliases
-    case 0x1:
-    case 0x9:
-    case 0xD: return 0x9;  // MEM2 and its aliases
-    default: return addr >> 28;
-    }
-}
-
 bool fetchWord(const WiiMemory& mem, u32 pc, u32& word) {
     const u8* code = mem.codePtr(pc);
     if (!code) return false;
@@ -30,8 +18,31 @@ bool fetchWord(const WiiMemory& mem, u32 pc, u32& word) {
 
 }  // namespace
 
+bool ICubeInterpreter::canonicalRange(u32 addr, u32 len, u32& canonStart, u32& canonEnd) {
+    // WiiMemory's region table: 0/8/C -> MEM1, 1/9/D -> MEM2, E -> locked cache, offset in the low
+    // 28 bits. Mapping each region to its own base gives one address per physical byte.
+    u32 base, size;
+    switch (addr >> 28) {
+    case 0x0:
+    case 0x8:
+    case 0xC: base = 0, size = WiiMemory::MEM1_SIZE; break;
+    case 0x1:
+    case 0x9:
+    case 0xD: base = WiiMemory::MEM1_SIZE, size = WiiMemory::MEM2_SIZE; break;
+    case 0xE: base = WiiMemory::MEM1_SIZE + WiiMemory::MEM2_SIZE, size = WiiMemory::LOCKED_CACHE_SIZE; break;
+    default: return false;
+    }
+    const u32 off = addr & 0x0FFFFFFFu;
+    if (off >= size || len == 0) return false;
+    const u32 end = len > size - off ? size : off + len;  // (the spare bytes past a region's end)
+    canonStart = base + off;
+    canonEnd = base + end;
+    return true;
+}
+
 ICubeInterpreter::ICubeInterpreter(Interpreter& interpreter)
-    : mInterp(interpreter), c(interpreter.c), mDirect(kDirectSize / 4, nullptr) {
+    : mInterp(interpreter), c(interpreter.c), mDirect(kDirectSize / 4, nullptr), mPages(kPageCount),
+      mPageBits((kPageCount + 63) / 64, 0) {
     mPreviousObserver = c.mem.setWriteObserver(this);
 }
 
@@ -39,15 +50,65 @@ ICubeInterpreter::~ICubeInterpreter() {
     if (c.mem.writeObserver() == this) c.mem.setWriteObserver(mPreviousObserver);
 }
 
+void ICubeInterpreter::indexBlock(Block* block) {
+    if (block->indexed) return;
+    block->indexed = true;
+    block->currentIndex = mCurrent.size();
+    mCurrent.push_back(block);
+    if (block->canonEnd <= block->canonStart) return;  // not in RAM (cannot happen for fetched code)
+    const u32 first = block->canonStart >> kPageShift, last = (block->canonEnd - 1) >> kPageShift;
+    for (u32 page = first; page <= last; ++page) {
+        mPages[page].push_back(block);
+        mPageBits[page >> 6] |= u64{1} << (page & 63);
+    }
+}
+
+void ICubeInterpreter::unindexBlock(Block* block) {
+    if (!block->indexed) return;
+    block->indexed = false;
+    const std::size_t index = block->currentIndex;
+    Block* last = mCurrent.back();
+    mCurrent[index] = last;
+    last->currentIndex = index;
+    mCurrent.pop_back();
+    if (block->canonEnd <= block->canonStart) return;
+    const u32 first = block->canonStart >> kPageShift, lastPage = (block->canonEnd - 1) >> kPageShift;
+    for (u32 page = first; page <= lastPage; ++page) {
+        std::vector<Block*>& blocks = mPages[page];
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+            if (blocks[i] != block) continue;
+            blocks[i] = blocks.back();
+            blocks.pop_back();
+            break;
+        }
+        if (blocks.empty()) mPageBits[page >> 6] &= ~(u64{1} << (page & 63));
+    }
+}
+
 void ICubeInterpreter::invalidateAll() {
-    for (Block* block : mCurrent) block->valid = false;
+    for (Block* block : mCurrent) {
+        block->valid = false;
+        block->indexed = false;
+    }
+    mCurrent.clear();
+    for (std::vector<Block*>& blocks : mPages) blocks.clear();
+    std::fill(mPageBits.begin(), mPageBits.end(), 0);
 }
 
 void ICubeInterpreter::invalidateRange(u32 addr, u32 len) {
-    if (len == 0) return;
-    for (Block* block : mCurrent) {
-        if (overlaps(block->start, block->end, addr, len)) {
-            block->valid = false;
+    u32 start, end;
+    if (!canonicalRange(addr, len, start, end)) return;
+    const u32 first = start >> kPageShift, last = (end - 1) >> kPageShift;
+    for (u32 page = first; page <= last; ++page) {
+        if (!pageHasBlocks(page)) continue;  // the common case: an ordinary data store
+        std::vector<Block*>& blocks = mPages[page];
+        // Backwards: unindexing swaps the list's last entry (already visited) into slot i.
+        for (std::size_t i = blocks.size(); i-- > 0;) {
+            Block* block = blocks[i];
+            if (start < block->canonEnd && block->canonStart < end) {
+                block->valid = false;
+                unindexBlock(block);
+            }
         }
     }
 }
@@ -55,15 +116,6 @@ void ICubeInterpreter::invalidateRange(u32 addr, u32 len) {
 void ICubeInterpreter::onGuestWrite(u32 addr, u32 len) {
     if (mPreviousObserver && mPreviousObserver != this) mPreviousObserver->onGuestWrite(addr, len);
     invalidateRange(addr, len);
-}
-
-bool ICubeInterpreter::overlaps(u32 blockStart, u32 blockEnd, u32 writeAddr, u32 writeLen) {
-    if (writeLen == 0 || regionOf(blockStart) != regionOf(writeAddr)) return false;
-    const u64 begin = blockStart & 0x0FFFFFFFu;
-    const u64 end = blockEnd & 0x0FFFFFFFu;
-    const u64 writeBegin = writeAddr & 0x0FFFFFFFu;
-    const u64 writeEnd = writeBegin + writeLen;
-    return writeBegin < end && begin < writeEnd;
 }
 
 bool ICubeInterpreter::isBranch(u32 word) {
@@ -169,6 +221,9 @@ ICubeInterpreter::Block* ICubeInterpreter::compileBlock(u32 pc) {
     block->start = pc;
     block->end = pc + 4;
     auto finish = [&block, this]() -> Block* {
+        if (!canonicalRange(block->start, block->end - block->start, block->canonStart, block->canonEnd)) {
+            block->canonStart = block->canonEnd = 0;
+        }
         mStorage.push_back(std::move(block));
         return mStorage.back().get();
     };
@@ -196,6 +251,8 @@ void ICubeInterpreter::resetStorageIfNeeded() {
     std::fill(mDirect.begin(), mDirect.end(), nullptr);
     mOther.clear();
     mCurrent.clear();
+    for (std::vector<Block*>& blocks : mPages) blocks.clear();
+    std::fill(mPageBits.begin(), mPageBits.end(), 0);
     mStorage.clear();
 }
 
