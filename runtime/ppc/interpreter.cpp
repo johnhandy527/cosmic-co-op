@@ -820,7 +820,7 @@ Interpreter::Stop ICubeInterpreter::run(u64 maxInsns, u32 stopPc) {
                     }
                     if (!ok) return mInterp.mHalted ? Interpreter::Stop::Halted : Interpreter::Stop::Unimplemented;
                     advanceTime(before, nextTick);
-                    if (c.pc != op.pc + 4 || !block->valid || mInterp.mHalted || c.dec < 0 || mInterp.mExtIrq) break;
+                    if (c.pc != op.pc + 4 || !block->valid || mInterp.mHalted) break;
                     continue;
                 }
                 const u64 before = c.insns;
@@ -843,9 +843,11 @@ Interpreter::Stop ICubeInterpreter::run(u64 maxInsns, u32 stopPc) {
                     return Interpreter::Stop::Halted;
                 }
                 advanceTime(before, nextTick);
-                // Branches, exceptions and invalidation end the cached run. The next block (or the
-                // ordinary step path) handles the new PC and any pending interrupt.
-                if (c.pc != op.pc + 4 || !block->valid || mInterp.mHalted || c.dec < 0 || mInterp.mExtIrq) break;
+                // Branches, exceptions and invalidation end the cached run. A pending interrupt is
+                // delivered by advanceTime on a timebase tick, as in runInterpreter; delivery moves
+                // the PC, which ends the run here. (Breaking on a merely pending one, e.g. with
+                // MSR[EE] off, only split blocks at every instruction and compiled overlapping ones.)
+                if (c.pc != op.pc + 4 || !block->valid || mInterp.mHalted) break;
             }
             if (c.insns != beforeBlock || c.pc != blockStart || mInterp.mHalted || c.pc == stopPc || c.insns >= end) {
                 continue;
