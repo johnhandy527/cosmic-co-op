@@ -71,3 +71,27 @@ jobs:
           name: cosmic-co-op-macos-x64
           path: cosmic-co-op-macos-x64.tar.gz
           if-no-files-found: error
+
+  publish:
+    name: Publish rolling desktop pre-release
+    needs: [linux, macos]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: cosmic-co-op-*-x64
+          merge-multiple: true
+      - name: Replace the desktop-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete desktop-latest --yes --cleanup-tag || true
+          gh release create desktop-latest cosmic-co-op-linux-x64.tar.gz cosmic-co-op-macos-x64.tar.gz \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Desktop builds (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})" \
+            --notes "Linux x86-64 (also Steam Deck) and macOS x86-64 (runs on Apple Silicon via Rosetta) from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, joining the same rooms as the Windows and iOS builds. Extract the tarball and run Galaxy2Coop. On macOS, right-click and Open the first time, since the build is unsigned. You need your own USA SB4E01 game image."
