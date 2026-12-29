@@ -17,6 +17,7 @@
 // Builds from the SDL-free guest CPU target only (CMake: G2C_BUILD_GUEST_CPU_ONLY=ON).
 
 #include "ppc/interpreter.hpp"
+#include "ppc/icube_interpreter.hpp"
 #include "ppc/jit.hpp"
 
 #include <bit>
@@ -325,6 +326,24 @@ void knownAnswers() {
         s.c.pc = kProg;
         s.in.run(100, kProg + 7 * 4);
         if (!gWithJit) check(s.c.gpr[3] == 42, "self-modifying store ahead of PC", s.c.gpr[3], 42);
+        // ... also when the rewrite goes through the physical or uncached alias of the code
+        Rig t;
+        t.load(kProg, {addi(3, 0, 1), b(0)});
+        u32 seen[3] = {};
+        const u32 aliases[2] = {kProg & 0x0FFFFFFFu, (kProg & 0x0FFFFFFFu) | 0xC0000000u};
+        t.c.pc = kProg;
+        t.in.run(10, kProg + 4);
+        seen[0] = t.c.gpr[3];
+        for (u32 i = 0; i < 2; i++) {
+            t.mem.write32(aliases[i], addi(3, 0, static_cast<s32>(i + 2)));
+            t.c.pc = kProg;
+            t.in.run(10, kProg + 4);
+            seen[i + 1] = t.c.gpr[3];
+        }
+        if (!gWithJit) check(seen[0] == 1 && seen[1] == 2 && seen[2] == 3, "code rewritten through its aliases", seen[2], 3);
+        if (const ICubeInterpreter* ic = t.in.icubeInterpreter(); ic && !gWithJit) {  // (the JIT owns run())
+            check(ic->blocksCompiled() > 0, "cached interpreter compiled blocks", ic->blocksCompiled(), 1);
+        }
     }
     {
         Rig r;
