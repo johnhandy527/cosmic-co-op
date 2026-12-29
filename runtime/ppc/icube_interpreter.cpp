@@ -19,6 +19,18 @@ u32 regionOf(u32 addr) {
     }
 }
 
+constexpr u32 kPageShift = 12;
+
+// Calls fn with the page-index key of every 4 KiB physical page touched by [addr, addr + len).
+template <typename Fn>
+void forEachPage(u32 addr, u64 len, Fn fn) {
+    const u64 phys = addr & 0x0FFFFFFFu;
+    const u64 region = regionOf(addr);
+    const u64 first = phys >> kPageShift;
+    const u64 last = (phys + len - 1) >> kPageShift;
+    for (u64 page = first; page <= last; ++page) fn((region << 32) | page);
+}
+
 bool fetchWord(const WiiMemory& mem, u32 pc, u32& word) {
     const u8* code = mem.codePtr(pc);
     if (!code) return false;
@@ -45,11 +57,42 @@ void ICubeInterpreter::invalidateAll() {
 
 void ICubeInterpreter::invalidateRange(u32 addr, u32 len) {
     if (len == 0) return;
-    for (Block* block : mCurrent) {
-        if (overlaps(block->start, block->end, addr, len)) {
-            block->valid = false;
+    forEachPage(addr, len, [&](u64 key) {
+        auto it = mPageIndex.find(key);
+        if (it == mPageIndex.end()) return;
+        for (Block* block : it->second) {
+            if (overlaps(block->start, block->end, addr, len)) {
+                block->valid = false;
+            }
         }
-    }
+    });
+}
+
+void ICubeInterpreter::linkCurrent(Block* block) {
+    block->currentIndex = mCurrent.size();
+    mCurrent.push_back(block);
+    forEachPage(block->start, static_cast<u32>(block->end - block->start), [&](u64 key) {
+        mPageIndex[key].push_back(block);
+    });
+}
+
+void ICubeInterpreter::unlinkCurrent(Block* block) {
+    forEachPage(block->start, static_cast<u32>(block->end - block->start), [&](u64 key) {
+        auto it = mPageIndex.find(key);
+        if (it == mPageIndex.end()) return;
+        auto& blocks = it->second;
+        auto pos = std::find(blocks.begin(), blocks.end(), block);
+        if (pos != blocks.end()) {
+            *pos = blocks.back();
+            blocks.pop_back();
+        }
+        if (blocks.empty()) mPageIndex.erase(it);
+    });
+    const std::size_t index = block->currentIndex;
+    Block* last = mCurrent.back();
+    mCurrent[index] = last;
+    last->currentIndex = index;
+    mCurrent.pop_back();
 }
 
 void ICubeInterpreter::onGuestWrite(u32 addr, u32 len) {
@@ -185,6 +228,23 @@ ICubeInterpreter::Block* ICubeInterpreter::compileBlock(u32 pc) {
         at += 4;
         block->end = at;
         if (isBranch(word)) break;
+    }
+    return finish();
+}
+
+void ICubeInterpreter::resetStorageIfNeeded() {
+    constexpr std::size_t kMaxRetiredBlocks = 4096;
+    if (mStorage.size() <= kMaxRetiredBlocks) return;
+    // Called only at a run-slice boundary, when no block is executing.
+    std::fill(mDirect.begin(), mDirect.end(), nullptr);
+    mOther.clear();
+    mCurrent.clear();
+    mPageIndex.clear();
+    mStorage.clear();
+}
+
+}  // namespace g2c
+if (isBranch(word)) break;
     }
     return finish();
 }

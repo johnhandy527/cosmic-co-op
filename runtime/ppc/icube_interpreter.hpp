@@ -43,9 +43,12 @@ private:
         u32 end = 0;  // exclusive guest address
         std::vector<Operation> ops;
         bool valid = true;
+        std::size_t currentIndex = 0;  // position in mCurrent, for O(1) removal
     };
 
     Block* compileBlock(u32 pc);
+    void linkCurrent(Block* block);
+    void unlinkCurrent(Block* block);
     Block** slot(u32 pc) {
         if ((pc & 3) == 0 && pc >= kDirectBase && pc < kDirectBase + kDirectSize) {
             return &mDirect[(pc - kDirectBase) / 4];
@@ -70,7 +73,7 @@ private:
         ++mBlocksCompiled;
         if (!cachedSlot) cachedSlot = &mOther.emplace(pc, block).first->second;
         *cachedSlot = block;
-        mCurrent.push_back(block);
+        linkCurrent(block);
         return block->ops.empty() ? nullptr : block;
     }
     void resetStorageIfNeeded();
@@ -93,6 +96,9 @@ private:
     std::vector<Block*> mDirect;
     std::unordered_map<u32, Block*> mOther;
     std::vector<Block*> mCurrent;
+    // Maps (region, 4 KiB physical page) to the blocks whose guest range touches that page, so
+    // guest writes only visit blocks on the pages they actually touch.
+    std::unordered_map<u64, std::vector<Block*>> mPageIndex;
     // Raw cache pointers stay stable while a block is in use. Retired blocks are reclaimed in
     // batches between run slices, never while the runner holds one.
     std::vector<std::unique_ptr<Block>> mStorage;
