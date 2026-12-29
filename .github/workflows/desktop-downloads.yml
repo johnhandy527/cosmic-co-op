@@ -1,0 +1,73 @@
+name: Desktop downloads
+
+# Linux (also Steam Deck) and macOS downloads from the same commit and room server
+# as the Windows download (ios-port-core.yml) and the iOS IPA (ios-packaging.yml),
+# so every platform speaks co-op protocol 27 to the same rooms.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  G2C_VERSION: 0.9.7
+  RELAY: cosmiccoop.duckdns.org:27016
+
+jobs:
+  linux:
+    name: Linux x86-64 (Steam Deck too)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxss-dev libasound2-dev libzstd-dev
+      - name: Configure
+        run: |
+          cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DG2C_LIFT_GAME_CODE=OFF -DG2C_RELEASE=ON -DG2C_VERSION="$G2C_VERSION" \
+            -DG2C_DEFAULT_RELAY_SERVER="$RELAY" -DG2C_BIN_DIR="$PWD/dist/cosmic-co-op-linux-x64"
+      - name: Build
+        run: cmake --build build/linux --config Release --target Galaxy2Coop --parallel 3
+      - name: Check the room server is baked in
+        run: grep -q "$RELAY" dist/cosmic-co-op-linux-x64/Galaxy2Coop
+      - name: Pack (tar keeps the executable bit)
+        run: tar -C dist -czf cosmic-co-op-linux-x64.tar.gz cosmic-co-op-linux-x64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cosmic-co-op-linux-x64
+          path: cosmic-co-op-linux-x64.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS x86-64 (runs on Apple Silicon via Rosetta)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install shader translator
+        run: |
+          bash tools/install_spirv_cross.sh "$RUNNER_TEMP/spirv-cross-build" "$RUNNER_TEMP/spirv-cross"
+          echo "$RUNNER_TEMP/spirv-cross/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: |
+          cmake -S . -B build/mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DG2C_LIFT_GAME_CODE=OFF -DG2C_RELEASE=ON -DG2C_VERSION="$G2C_VERSION" \
+            -DG2C_DEFAULT_RELAY_SERVER="$RELAY" -DG2C_BIN_DIR="$PWD/dist/cosmic-co-op-macos-x64"
+      - name: Build
+        run: cmake --build build/mac --config Release --target Galaxy2Coop --parallel 3
+      - name: Check the room server is baked in
+        run: grep -q "$RELAY" dist/cosmic-co-op-macos-x64/Galaxy2Coop
+      - name: Pack
+        run: tar -C dist -czf cosmic-co-op-macos-x64.tar.gz cosmic-co-op-macos-x64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cosmic-co-op-macos-x64
+          path: cosmic-co-op-macos-x64.tar.gz
+          if-no-files-found: error
