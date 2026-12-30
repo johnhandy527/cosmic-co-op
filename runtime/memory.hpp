@@ -103,6 +103,11 @@ public:
         mRegBase[0xE] = mLc.get(), mRegSize[0xE] = LOCKED_CACHE_SIZE;
     }
 
+    // The region table by the address's top nibble (host base, size; size 0 = unmapped), for the
+    // JIT's inline RAM path: an address a is RAM exactly when (a & 0x0FFFFFFF) < regionSizes()[a >> 28].
+    u8* const* regionBases() const { return mRegBase; }
+    const u32* regionSizes() const { return mRegSize; }
+
     // Hardware registers (0xCC/0xCD) and the CPU's direct EFB window (0xC8: GXPeek*/GXPoke*).
     static bool isMmio(u32 a) { return (a & 0xFE000000u) == 0xCC000000u || (a & 0xFF000000u) == 0xC8000000u; }
     void setMmio(MmioHandler* h) { mMmio = h; }
