@@ -63,7 +63,7 @@ bash tools/package_ios.sh "$(find build/ios/app -type d -name Galaxy2Coop.app -p
 
 The workflows build a pinned SPIRV-Cross revision using the runner's existing CMake. Homebrew no longer supplies bottles for Intel macOS; installing its current formula can rebuild CMake itself and consume most of the job before the app build starts. The iOS job permits 60 minutes for the cold source build and Xcode configure/build, without changing the required OS or Xcode versions.
 
-For device testing, generate a separate Xcode build with signing enabled, a bundle ID you control (`G2C_IOS_BUNDLE_ID`), and your development team. The probe targets arm64 iPhones and iPads running iOS/iPadOS 16 or later. Rendering uses Metal and guest code uses the PowerPC interpreter. Play with a paired game controller; menu touch and text entry use the system. Device performance and gameplay still need verification.
+For device testing, generate a separate Xcode build with signing enabled, a bundle ID you control (`G2C_IOS_BUNDLE_ID`), and your development team. The probe targets arm64 iPhones and iPads running iOS/iPadOS 16 or later. Rendering uses Metal; guest code runs in the arm64 PowerPC JIT when JIT is enabled for the app (below), otherwise in the interpreter. Play with a paired game controller; menu touch and text entry use the system. Device performance and gameplay still need verification.
 
 ### Bluetooth controllers and startup diagnostics
 
@@ -77,16 +77,30 @@ Launch the signed app once, then open **Files > On My iPhone/iPad > Cosmic Co-op
 
 ## iOS performance
 
-The iOS app runs all of the game's PowerPC code in the interpreter: iOS gives apps no JIT, and the existing block compiler emits x86-64 only. Busy scenes can still run below 60 FPS (in slow motion), depending on the device and scene. These changes reduce CPU and presentation overhead; the performance line below shows whether the guest CPU or graphics are still limiting the rate.
+The game's PowerPC code runs in the **arm64 JIT** (`runtime/ppc/jit_arm64.cpp`) when the app has JIT enabled, and otherwise in the iCube cached interpreter. iOS gives an app executable memory only while it is (or was) launched under a debugger, which on-device tools such as SideInstaller and StikDebug provide. Without JIT the interpreter cannot retire the several hundred million instructions a second full speed needs, so expect slow motion in busy scenes even on M-series iPads.
+
+### Enable JIT with SideInstaller
+
+The IPA from the `ios-latest` pre-release works with SideInstaller's JIT as it is: SideInstaller signs the app for development, which keeps the `get-task-allow` entitlement JIT needs.
+
+1. Turn on **Developer Mode** (Settings > Privacy & Security > Developer Mode) and have SideInstaller's JIT set up as its own instructions say.
+2. In SideInstaller open **Tools > JIT**, tap **Load apps**, and tap **Enable JIT** under **Cosmic Co-op**. SideInstaller launches the game under its debugger.
+3. On iOS/iPadOS 26 and later on A15 / M2 and newer chips (devices with TXM, and iPadOS 27 on most iPads), leave the script on **Auto** (or pick **Universal**). The game asks the debugger to prepare its JIT memory with StikDebug's universal protocol (`brk #0xf00d`, one 64 MB region at startup), and Auto picks Universal because those instructions are in the executable (the iOS workflow checks that they are, and that no legacy `brk #0x69` is). Keep SideInstaller in the background until the game is running. On older chips and iOS versions the debugger only attaches and lets go; any script works.
+4. With **Settings > FPS counter** on, the performance line starts with `JIT`. `INTERP` means the interpreter runs, and a second line says why (for example "JIT is not enabled for this app", or that no debugger answered on a TXM device). `log.txt` has the same in a `[cpu]` line at start and in every `[perf]` line.
+
+**StikDebug** works the same way: select Cosmic Co-op in StikDebug (on TXM devices with the `universal.js` script). Without either tool, or when anything in the JIT setup fails, the game runs in the interpreter, exactly as before: nothing ever runs from memory the system did not make executable.
+
+What still runs in the interpreter with JIT on, and everything the interpreter does for speed:
 
 - **Faster interpreter.** The instruction loop has the decoder inlined (no call per instruction), one region-table lookup per fetch and per RAM access, the timebase tick without a division, and no library call in paired-single loads and stores of floats. `tools/interp_selftest.cpp` checks known-answer programs and a random-instruction digest; `--bench` measures the host's interpreter speed.
 - **Steady 60 presentation on ProMotion iPads.** The default path targets a 1/60 s minimum picture duration (`presentDrawable:afterMinimumDuration:`, `tools/patch_sdl_metal.py`), and the unchanged-picture loop waits instead of spinning. A 120 Hz display can therefore show each picture for two refreshes when the game and GPU keep up. A frame rate setting above 60 lifts this pacing limit.
 - **Resolution 720p by default.** "Match window" on an iPad meant up to 4x the Wii's lines, and its automatic step-down reacted to the slow CPU as if the GPU were the problem. Existing settings that still have "Match window" move to 720p once; every choice stays in Settings.
 - **Audio without gaps.** A deeper queue (120 ms, up to 400 ms), and when the game makes its audio slower than real time it is time-stretched to the game's speed at its own pitch (`runtime/audio_stretch.cpp`) instead of running dry. `G2C_AUDIO_STRETCH=0/1` turns this off or on (on any platform).
 - **Performance cores.** The game, GX command and GX worker threads ask for the user-interactive quality of service, so iOS keeps them on the performance cores.
-- **Where the time goes.** With **Settings > FPS counter** on, a second line shows, per guest frame: `Game NN%` (speed against 60 VI frames a second), `CPU` (the game's code, in ms; 16.7 ms is the whole budget), `GX` (the GX worker), `wait` (the CPU waiting for that worker), `GPU` (waiting for the GPU), audio `gaps` that second and the stretch factor `xN.NN`. `log.txt` gets the same as a `[perf]` line every ten seconds of play. A large `CPU` figure means the interpreter is the limit; a large `wait` or `GX` means graphics are. `G2C_PERF_OVERLAY=1` shows the line on desktop builds too.
+- **Where the time goes.** With **Settings > FPS counter** on, a second line shows, per guest frame: `Game NN%` (speed against 60 VI frames a second), `CPU` (the game's code, in ms; 16.7 ms is the whole budget), `GX` (the GX worker), `wait` (the CPU waiting for that worker), `GPU` (waiting for the GPU), audio `gaps` that second and the stretch factor `xN.NN`. `log.txt` gets the same as a `[perf]` line every ten seconds of play. The line starts with `JIT` or `INTERP` (see above). A large `CPU` figure means the game's code is the limit; a large `wait` or `GX` means graphics are. `G2C_PERF_OVERLAY=1` shows the line on desktop builds too.
 
-An arm64 JIT for devices where a debugger enables JIT (StikDebug, LiveContainer) is not included: the block compiler is about 1,900 lines of x86-64 code generation without a portable layer, so it would be a second backend, not a port.
+- **What the JIT leaves to the interpreter.** One instruction at a time, from compiled code: timebase and decrementer reads and writes, FPSCR moves (`mffs`, `mtfsf`, `mtfsb0/1`, `mcrfs`), segment-register writes, `icbi`, `lwarx`/`stwcx.`, string loads and stores, `dcbz_l`, and invalid forms. Fused multiply-adds are compiled only in the form that matches the interpreter bit for bit (checked at startup).
+
 
 ## Build and check desktop clients
 
