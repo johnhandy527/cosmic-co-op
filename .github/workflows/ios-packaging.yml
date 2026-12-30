@@ -73,10 +73,11 @@ jobs:
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DG2C_LIFT_GAME_CODE=OFF \
+            -DG2C_ENABLE_PPC_JIT=ON \
             -DG2C_VERSION=0.9.7 \
             -DG2C_DEFAULT_RELAY_SERVER=cosmiccoop.duckdns.org:27016 \
             -DG2C_BIN_DIR="$PWD/build/ios/app"
-          # (the interpreter runs all game code on iOS: show the optimization levels the project got)
+          # (the interpreter runs game code when JIT is not enabled: show the optimization levels the project got)
           grep -o 'GCC_OPTIMIZATION_LEVEL = [^;]*' build/ios/Galaxy2Coop.xcodeproj/project.pbxproj | sort | uniq -c || true
       - name: Build actual game target, including Metal libraries
         run: cmake --build build/ios --config Release --target Galaxy2Coop --parallel 3
@@ -84,6 +85,17 @@ jobs:
         run: |
           mkdir -p dist
           app="$(find build/ios/app -type d -name Galaxy2Coop.app -print)"
+          # SideInstaller's JIT "Auto" picks the script by the breakpoints in the executable: the arm64
+          # JIT's universal-protocol calls (brk #0xf00d) must be there, and no legacy brk #0x69.
+          python3 - "$app/Galaxy2Coop" <<'PY'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          universal = data.count(struct.pack("<I", 0xD43E01A0))
+          legacy = data.count(struct.pack("<I", 0xD4200D20))
+          print(f"JIT request instructions: brk #0xf00d x{universal}, brk #0x69 x{legacy}")
+          if universal == 0 or legacy != 0:
+              sys.exit("::error::the executable must contain brk #0xf00d (StikDebug universal protocol) and no brk #0x69")
+          PY
           bash tools/package_ios.sh "$app" dist/Galaxy2Coop-iOS-unsigned.ipa
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -114,4 +126,4 @@ jobs:
           gh release delete ios-latest --yes --cleanup-tag || true
           gh release create ios-latest Galaxy2Coop-iOS-unsigned.ipa --prerelease --latest=false \
             --target "$GITHUB_SHA" --title "iOS build (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})" \
-            --notes "Unsigned iOS IPA from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Sign it with SideInstaller (Custom .ipa, paste this asset's link) or your own certificate. You need your own USA SB4E01 game image."
+            --notes "Unsigned iOS IPA from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Sign it with SideInstaller (Custom .ipa, paste this asset's link) or your own certificate. You need your own USA SB4E01 game image. Full speed needs JIT: in SideInstaller, Tools > JIT > Enable JIT under Cosmic Co-op (script Auto or Universal); without it the game runs in the interpreter."

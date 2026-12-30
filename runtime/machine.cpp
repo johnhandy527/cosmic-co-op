@@ -122,15 +122,17 @@ Machine::Machine() : mMem(std::make_unique<WiiMemory>()) {
     mCpu = std::make_unique<CpuContext>(*mMem);
     mInterp = std::make_unique<Interpreter>(*mCpu);
     mInterp->setExternalInterruptLine([this] { return mMmio.externalInterruptPending(); });
-    // Phase 5 JIT (x86-64), on by default. Interpreter-only targets use the portable iCube-style
-    // cached backend; G2C_JIT=0 and G2C_ICUBE_INTERPRETER=0 select the original interpreter.
+    // Phase 5 JIT (x86-64, arm64), on by default where the platform gives executable memory (iOS:
+    // only with JIT enabled for the app); G2C_JIT=0 turns it off. Whenever the JIT is not running,
+    // the portable iCube-style cached interpreter runs the game (G2C_ICUBE_INTERPRETER=0 selects the
+    // original interpreter). jitStatus() says which.
     {
         const char* j = std::getenv("G2C_JIT");
-        const bool jitOff = j && std::string(j) == "0";
-        mInterp->enableJit(!jitOff);
+        mInterp->enableJit(!(j && std::string(j) == "0"));
         const char* icube = std::getenv("G2C_ICUBE_INTERPRETER");
         const bool useICube = !(icube && std::string(icube) == "0");
-        if (jitOff || !G2C_HAS_PPC_JIT) mInterp->enableICubeInterpreter(useICube);
+        if (!mInterp->jit()) mInterp->enableICubeInterpreter(useICube);
+        std::fprintf(stderr, "[cpu] %s%s\n", jitStatus().c_str(), (!mInterp->jit() && useICube) ? " (iCube cached interpreter)" : "");
     }
     // The JIT's stores to the gather pipe skip the MMIO call (G2C_JIT_GATHER=0: every one calls it).
     if (const char* gp = std::getenv("G2C_JIT_GATHER"); !(gp && std::string(gp) == "0")) mCpu->gatherFast = &mMmio.gatherFast();
