@@ -290,7 +290,7 @@ build takes a macOS runner for the recompile and the long build of the game's co
 ## CI
 
 - `.github/workflows/ios-rust.yml`: `workflow_dispatch` only, `run:` steps only (git for checkout,
-  `gh` for the optional upload), `macos-15`. It builds the engine-only IPA and writes its size and
+  `gh` for the optional upload), `macos-15-intel` by default (input `runner`; Apple Silicon `macos-15` runners were often not acquired at all in December 2026). It builds the engine-only IPA and writes its size and
   SHA-256 to the run's summary. Actions artifacts cannot be uploaded without `uses:`, so with
   `upload_draft` the IPA goes to a draft release `ios-rust-draft-<run>` instead. It never touches
   `ios-latest`. `with_game` builds the IPA with the game from the encrypted `main.dol` of the

@@ -37,6 +37,14 @@ on:
         required: false
         default: false
         type: boolean
+      runner:
+        # Apple Silicon runners (macos-15) are often not acquired at all ("not acquired by Runner of
+        # type hosted", Dec 2026); the Intel ones cross-compile for iOS devices just the same.
+        description: "GitHub-hosted Mac to build on"
+        required: false
+        default: macos-15-intel
+        type: choice
+        options: [macos-15-intel, macos-15]
       upload_draft:
         description: "Engine-only build: also attach the IPA to a private DRAFT release (ios-rust-draft-<run>), never ios-latest. (A build with the game always does.)"
         required: false
@@ -54,7 +62,7 @@ concurrency:
 jobs:
   ipa:
     if: ${{ github.event_name == 'workflow_dispatch' }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: ${{ inputs.with_game && 180 || 90 }} # the game's own code is a long build
     permissions:
       contents: write # only used by the optional draft release step
