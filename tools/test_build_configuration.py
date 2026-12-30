@@ -66,35 +66,46 @@ class BuildConfigurationTest(unittest.TestCase):
         # downloading any dependencies. Include the explicit-ON rejection guard.
         source = (ROOT / "CMakeLists.txt").read_text()
         block = source[source.index("set(G2C_PPC_JIT_DEFAULT OFF)"):source.index("include(FetchContent)")]
+        # (system, host processor, CMAKE_OSX_ARCHITECTURES, APPLE, expected backend, forced ON, MSVC)
         cases = [
-            ("Darwin", "x86_64", "", True, True, False),
-            ("Darwin", "x86_64", "arm64", True, False, False),
-            ("Darwin", "x86_64", "x86_64;arm64", True, False, False),
-            ("Darwin", "arm64", "x86_64", True, True, False),
-            ("Darwin", "x86_64", "arm64", True, False, True),
-            ("iOS", "x86_64", "arm64", True, False, False),
-            ("Linux", "x86_64", "", False, True, False),
-            ("Linux", "aarch64", "", False, False, False),
+            ("Darwin", "x86_64", "", True, "x86_64", False, False),
+            ("Darwin", "x86_64", "arm64", True, "arm64", False, False),
+            ("Darwin", "arm64", "", True, "arm64", False, False),
+            ("Darwin", "x86_64", "x86_64;arm64", True, "", False, False),
+            ("Darwin", "arm64", "x86_64", True, "x86_64", False, False),
+            ("Darwin", "x86_64", "x86_64;arm64", True, "", True, False),
+            ("iOS", "x86_64", "arm64", True, "arm64", False, False),
+            ("iOS", "x86_64", "arm64", True, "arm64", True, False),
+            ("iOS", "x86_64", "x86_64", True, "", False, False),
+            ("Linux", "x86_64", "", False, "x86_64", False, False),
+            ("Linux", "aarch64", "", False, "arm64", False, False),
+            ("Linux", "aarch64", "", False, "arm64", True, False),
+            ("Windows", "ARM64", "", False, "", False, True),
+            ("Windows", "ARM64", "", False, "", True, True),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "check.cmake"
-            for system, host, arch, apple, expected, force in cases:
+            for system, host, arch, apple, backend, force, msvc in cases:
+                expected = bool(backend)
                 with self.subTest(system=system, host=host, arch=arch, force=force):
                     script.write_text(
                         f'set(CMAKE_SYSTEM_NAME "{system}")\n'
                         f'set(CMAKE_SYSTEM_PROCESSOR "{host}")\n'
                         f'set(CMAKE_OSX_ARCHITECTURES "{arch}")\n'
                         f'set(APPLE {"TRUE" if apple else "FALSE"})\n'
-                        'set(CMAKE_SIZEOF_VOID_P 8)\n'
+                        + ('set(MSVC TRUE)\nset(WIN32 TRUE)\n' if msvc else "")
+                        + 'set(CMAKE_SIZEOF_VOID_P 8)\n'
                         + ('set(G2C_ENABLE_PPC_JIT ON CACHE BOOL "")\n' if force else "")
                         + block
-                        + f'\nif(NOT G2C_ENABLE_PPC_JIT STREQUAL "{"ON" if expected else "OFF"}")\n'
+                        + f'\nif(NOT G2C_ENABLE_PPC_JIT STREQUAL "{"ON" if expected or force else "OFF"}")\n'
                         'message(FATAL_ERROR "Wrong JIT selection: ${G2C_ENABLE_PPC_JIT}")\nendif()\n'
+                        + f'if(NOT G2C_PPC_JIT_BACKEND STREQUAL "{backend}")\n'
+                        'message(FATAL_ERROR "Wrong JIT backend: ${G2C_PPC_JIT_BACKEND}")\nendif()\n'
                     )
                     result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
-                    if force:
+                    if force and not expected:
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("requires an x86", result.stderr)
+                        self.assertIn("requires an x86-64 or arm64", result.stderr)
                     else:
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
