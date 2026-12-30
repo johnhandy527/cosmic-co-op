@@ -67,8 +67,10 @@ that is true exactly where `target_os = "android"` was before).
 - `crates/look/src/ui/mod.rs`: the screens are a phone's on iOS. `crates/settings/src/lib.rs`: on
   iOS, as on Android: frame cap at the monitor's rate, internal scale 0.5, no MSAA by default.
 - `ios/` (new): `Info.plist.in`, `entitlements.plist` (empty: no JIT, so no `get-task-allow` or
-  `dynamic-codesigning`), `fetch-deps.sh`, `build-ipa.sh`, `check-on-linux.sh`.
-- `.github/workflows/ios-rust.yml` (new): manual only, `run:` steps only, engine-only build.
+  `dynamic-codesigning`), `fetch-deps.sh`, `build-ipa.sh`, `check-on-linux.sh`, `ci-game-code.sh`.
+- `.github/workflows/ios-rust.yml` (new): manual only, `run:` steps only; engine-only build, or
+  with the game from the owner's encrypted `main.dol` (`ios/ci-game-code.sh`), uploaded only to a
+  private draft release.
 - `.gitignore`: `ios/deps`, `ios/build`.
 
 ### Files that will need changes later (not done here)
@@ -155,31 +157,135 @@ On the device, in Files > On My iPhone (or iPad) > Cosmic Co-op, copy the game's
 `extracted/` (`extracted/sys/main.dol`, `extracted/files/...`), and optionally an HD pack to
 `hd/pack/`. The disc image itself is not read on iOS yet.
 
-## Getting the game into the IPA (undecided)
+## Getting the game into the IPA (chosen: CI with your encrypted game program)
 
-The game's code is generated from the player's own disc and is never committed or published. Two
-ways are possible; the scripts take a generated `game/code` folder as input either way:
+The game's code is generated from the player's own disc and is never committed or published. The
+choice made (December 2026) is **(A): GitHub Actions builds the IPA from the owner's own game
+program, kept encrypted in private storage**, and puts the IPA only in a private draft release.
+(B), building on your own Mac (`sb4 recompile extracted`, then `ios/build-ipa.sh --game-code
+game/code`), keeps working and needs none of this.
 
-**(A) CI with the disc as a repository secret.** The disc image (or its `main.dol` plus the files
-`sb4 recompile` reads) is stored as an encrypted Actions secret (secrets are at most 48 KB, so in
-practice an encrypted file in private storage with the key as the secret), the workflow extracts
-it, runs `sb4 recompile`, then `ios/build-ipa.sh --game-code game/code`, and keeps the IPA as a
-private artifact only: a draft release (only people with write access see it) or an Actions
-artifact, never a public release, never `ios-latest`. This needs: the secret, a decryption step, the
-`game_code` input of `ios-rust.yml` replaced by that step (it is a marked placeholder that stops the
-run today), and care that no log prints game data. Costs a scarce macOS runner per build (the
-recompile and the game's build are long). Risk: anything that leaks the artifact leaks code made
-from the game.
+### What `sb4 recompile` needs, and what goes where
 
-**(B) Build on your own Mac.** `sb4 build` (or `sb4 recompile extracted`) on the Mac, then
-`ios/build-ipa.sh --game-code game/code`. Nothing of the game leaves the Mac except the IPA you
-sideload. No secrets, no runner minutes; needs a Mac with Xcode. CI keeps building the engine-only
-IPA, which proves the engine compiles and links for iOS.
+- **`sb4 recompile` reads one file of the disc: `sys/main.dol`**, the game's program
+  (`tools/sb4/src/main.rs`: `recompile` takes `<main.dol | extracted-dir>` and loads only
+  `main.dol`; with a folder it looks for `sys/main.dol`, `DATA/sys/main.dol` or `main.dol`). It
+  finds the version by `main.dol`'s SHA-256 in `game/regions/*.map` (in the repository), and only
+  when `main.dol` is not one of the four as sold does it read **`sys/boot.bin`** (its first six
+  bytes, the game ID). It reads no RELs, no `files/`, and not the disc image: no `.rvz`/`.iso` is
+  needed, and no Wii common key. It also reads `game/sb4.cfg` and `game/regions/` from the checkout.
+- So the encrypted file is **`sys/main.dol` + `sys/boot.bin` in a tar**: a few MB. `main.dol`'s
+  code and data sit in 0x80004000..0x807e3184 (`game/regions/SB4E01.map`), so it is under about
+  8 MB; `boot.bin` is 1 KB. (A whole extracted disc in the tar works too, but is gigabytes and
+  only those two files are used.)
+- **The IPA holds** the program (`sb4-game`: engine + MoltenVK + the code generated from
+  `main.dol`), `Info.plist`, `Frameworks/SDL3.framework` and the repository's `costumes/` (and a
+  `loading/` folder if the checkout has one). **No file of the disc goes in the IPA.** Its size is
+  the engine-only IPA's plus the compiled game code; the first build with the game will tell (the
+  engine-only IPA's size is in each run's summary).
+- **On the device, `Documents/extracted`** (Files > On My iPhone/iPad > Cosmic Co-op) holds the
+  whole extracted disc, `extracted/sys/...` and `extracted/files/...`: the game reads its levels,
+  models, sound and text from there while it runs. That is the large part (several GB), and it
+  is copied by the player, never built or uploaded by CI. Optionally `Documents/hd/pack` (about
+  1.3 GB).
 
-What the choice changes: (A) adds a secret, a decrypt/recompile job and a private upload to
-`ios-rust.yml`, and makes the IPA downloadable from GitHub (draft release) for sideloading from the
-iPad; (B) changes nothing in CI and adds only a short "on your Mac" section (and later `sb4 ios`).
-Either way the code paths in this branch are the same.
+### How the workflow does it
+
+`ios-rust.yml` with `with_game` ticked runs `ios/ci-game-code.sh`, then
+`ios/build-ipa.sh --game-code game/code`:
+
+1. Stops at once, building nothing, if `GAME_IMAGE_URL` or `GAME_IMAGE_KEY` is missing (and
+   `GAME_REPO_TOKEN`, for a GitHub release URL), saying which secret to add.
+2. Builds `sb4` (the recompiler) before anything of the game is on the runner.
+3. Downloads the encrypted file: for `https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`
+   through GitHub's API with `GAME_REPO_TOKEN` (so a private repository works); any other `https://`
+   URL as a plain direct download.
+4. Decrypts it with `GAME_IMAGE_KEY` (`openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256`,
+   OpenSSL 3), unpacks only `sys/main.dol` and `sys/boot.bin` into a randomly named work folder,
+   and says which version it is (the game ID only).
+5. `sb4 recompile <work folder> --out game/code`, then deletes the work folder (also on failure).
+6. Builds the IPA (`CosmicCoop-iOS-PRIVATE-with-game-unsigned.ipa`) with lints off and the
+   compiler's output kept on the runner; what is shown leaves out every quoted source line.
+7. Deletes `game/code` and `game/target`, and attaches the IPA to a **draft** release
+   `ios-rust-draft-<run>` only: the step refuses any other tag (`ios-latest` above all), refuses a
+   tag that exists, and deletes the release if GitHub did not make it a draft. A draft release is
+   seen only by people with write access to the repository (here, the owner). There is no Actions
+   artifact and no public release.
+
+The logs show no game bytes and no path of the game's files: no `set -x`, the secrets, the URL's
+parts and the work folder are masked (`::add-mask::`), `tar` and `curl` run quietly, and `curl`'s
+errors do not name the URL. The workflow is `workflow_dispatch` only (plus a push trigger whose
+job is skipped; see CI), so no pull request from a fork can reach the secrets.
+
+### Setting it up (once)
+
+On a computer with your extracted game (the folder `sb4 extract`, the setup program or Dolphin's
+"Extract Entire Disc" made: it has `sys/main.dol`; Dolphin's may have it under `DATA/sys/`):
+
+**1. Make the encrypted file.** Use OpenSSL 3 (Linux: `openssl`; Windows: Git Bash's `openssl`;
+macOS: the system's is LibreSSL, so `brew install openssl@3` and use
+`"$(brew --prefix openssl@3)/bin/openssl"`). `openssl version` must say `OpenSSL 3`.
+
+```sh
+cd /path/to/the/folder/that/holds/extracted
+tar -czf smg2-sys.tgz -C extracted sys/main.dol sys/boot.bin      # Dolphin: -C extracted/DATA
+openssl rand -base64 32 > smg2.key                                # the passphrase: keep it in your password manager
+openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt \
+    -pass file:smg2.key -in smg2-sys.tgz -out smg2-sys.tgz.enc
+# check it opens and holds the two files:
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -pass file:smg2.key -in smg2-sys.tgz.enc | tar -tzf -
+```
+
+The passphrase is the one line in `smg2.key` (its content without the line ending). Delete
+`smg2-sys.tgz` afterwards; keep `smg2.key` somewhere safe and never commit it.
+
+**2. Put it in a private repository, as a release asset.**
+
+- https://github.com/new: owner `johnhandy527`, a name such as `cosmic-co-op-game-private`,
+  **Private**, Create repository.
+- In it: Releases > "Create a new release" (or "Draft a new release"): Choose a tag > type
+  `game-v1` > Create new tag; title `game`; drag `smg2-sys.tgz.enc` into the files box; then
+  **Publish release** (it stays private, as the repository is; the workflow reads published
+  releases only, not drafts).
+- Right-click the asset's name on the release page > Copy link. It looks like
+  `https://github.com/johnhandy527/cosmic-co-op-game-private/releases/download/game-v1/smg2-sys.tgz.enc`.
+  That is `GAME_IMAGE_URL`.
+
+(With the GitHub CLI instead: `gh repo create cosmic-co-op-game-private --private`, then
+`gh release create game-v1 smg2-sys.tgz.enc --repo johnhandy527/cosmic-co-op-game-private --title game --notes private`.)
+
+**3. A token that can read only that repository.** https://github.com/settings/personal-access-tokens/new
+(Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate new token):
+
+- Token name `cosmic-co-op game read`; Resource owner `johnhandy527`; Expiration as you like
+  (when it expires, the build says so: make a new one and update the secret).
+- Repository access: **Only select repositories** > `cosmic-co-op-game-private`.
+- Permissions > Repository permissions > **Contents: Read-only** (Metadata: Read-only is added by
+  itself). Nothing else.
+- Generate token, and copy it (it is shown once). That is `GAME_REPO_TOKEN`.
+
+**4. The three secrets of cosmic-co-op.** https://github.com/johnhandy527/cosmic-co-op/settings/secrets/actions
+(the repository's Settings > Secrets and variables > Actions > "New repository secret"), one at a
+time:
+
+| Name | Secret |
+|---|---|
+| `GAME_IMAGE_URL` | the asset link from step 2 |
+| `GAME_IMAGE_KEY` | the passphrase, the line in `smg2.key` |
+| `GAME_REPO_TOKEN` | the token from step 3 |
+
+(A plain direct-download `https://` URL from any other private storage works as
+`GAME_IMAGE_URL` too; `GAME_REPO_TOKEN` is then not needed.)
+
+**5. Build.** Actions > ios-rust > Run workflow > branch `feat/ios-rust` > tick **with_game** >
+Run workflow. When it ends, the IPA is on the draft release `ios-rust-draft-<run>` (Releases,
+visible to you only while signed in). Sign it and sideload it as above, and copy your extracted
+game to `Documents/extracted` on the device.
+
+What to keep in mind: the IPA holds code made from your game, so it must stay private: never
+publish that draft release, and do not give anyone write access to `cosmic-co-op` (people with
+write access can see draft releases and could change the workflow to read the secrets). Each
+build takes a macOS runner for the recompile and the long build of the game's code.
 
 ## CI
 
@@ -187,7 +293,10 @@ Either way the code paths in this branch are the same.
   `gh` for the optional upload), `macos-15`. It builds the engine-only IPA and writes its size and
   SHA-256 to the run's summary. Actions artifacts cannot be uploaded without `uses:`, so with
   `upload_draft` the IPA goes to a draft release `ios-rust-draft-<run>` instead. It never touches
-  `ios-latest`. The `game_code` input is a placeholder that stops the run if set.
+  `ios-latest`. `with_game` builds the IPA with the game from the encrypted `main.dol` of the
+  secrets (above) and always uploads it to a draft release only. A push that changes the workflow
+  file on `feat/ios-rust` makes a run whose job is skipped: GitHub dispatches only workflows it
+  knows, and learns one that is not on the default branch only from a run.
 - The old CMake workflows of this fork (`apple-packaging.yml`, `ios-packaging.yml`,
   `ios-port-core.yml`, `linux-toolchain-trial.yml`, `desktop-downloads.yml`) build the v0.9.7 C++
   tree with CMake. v0.9.8 has no `CMakeLists.txt`, so on this tree they fail. They are left as they
@@ -203,7 +312,8 @@ Either way the code paths in this branch are the same.
    the iPhoneOS SDK. Expect fixes in C build scripts or link flags.
 2. Install the engine-only IPA: it should open SDL's window, start Vulkan on MoltenVK and stop
    with "no game files" (the stand-in does not play). Read `Documents/game.log` in Files.
-3. Build with the game (`--game-code`, after the choice above) and run the title screen.
+3. Build with the game (set up the secrets above, then run `ios-rust.yml` with `with_game`, or
+   build on a Mac with `--game-code`) and run the title screen.
 4. Touch controls and the menu on an iPhone and an iPad (safe areas, notch, Home indicator).
 5. Background and return (SDL's `WILL_ENTER_BACKGROUND`/`DID_ENTER_FOREGROUND`, saves written),
    audio session, memory warnings.

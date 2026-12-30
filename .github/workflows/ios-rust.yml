@@ -2,15 +2,25 @@
 # "ios-rust", Run workflow). Hosted macOS runners are scarce and cost ten times a Linux minute, so
 # nothing starts it by itself. See docs/IOS_PORT.md.
 #
-# Every step is a `run:` step (git and the gh CLI, no `uses:`), as this repository's policy wants.
+# Every step is a `run:` step (git, curl and the gh CLI, no `uses:`), as this repository's policy
+# wants.
 #
-# What it builds today is the ENGINE ONLY: the game's program with game/stand-in in place of the
-# code `sb4 recompile` makes from a disc. It compiles, links and packs an unsigned IPA, but has no
-# game to play. Nothing of the game is ever in this repository or this workflow's logs.
+# Two builds:
+#   - ENGINE ONLY (default): the game's program with game/stand-in in place of the code
+#     `sb4 recompile` makes from a disc. It compiles, links and packs an unsigned IPA, but has no
+#     game to play. Nothing of the game is in it.
+#   - WITH THE GAME (`with_game`): the owner's own main.dol, kept ENCRYPTED in private storage
+#     (secrets GAME_IMAGE_URL, GAME_IMAGE_KEY, GAME_REPO_TOKEN; docs/IOS_PORT.md says how to set
+#     them up), is downloaded, decrypted, recompiled into game/code (ios/ci-game-code.sh) and built
+#     into the IPA. That IPA holds code made from the game: it goes ONLY to a draft release, which
+#     only people with write access to the repository can see, never to an Actions artifact or a
+#     public release. The logs never show the game's bytes, the generated code, or where the
+#     game's files were put (no tracing, secrets and the work folder masked, compiler snippets
+#     filtered out).
 #
-# It NEVER publishes to the `ios-latest` release (the old C++ IPA's rolling release). With
-# `upload_draft`, the IPA goes to a DRAFT release of its own (`ios-rust-draft-<run>`), which only
-# people with write access to the repository can see.
+# Nothing of the game is ever in this repository. It NEVER publishes to the `ios-latest` release
+# (the old C++ IPA's rolling release): an IPA goes to a DRAFT release of its own,
+# `ios-rust-draft-<run>`.
 name: ios-rust
 
 on:
@@ -22,16 +32,13 @@ on:
     paths: [.github/workflows/ios-rust.yml]
   workflow_dispatch:
     inputs:
-      game_code:
-        # >>> PLACEHOLDER: how the recompiled game gets into the IPA is not decided yet
-        # (docs/IOS_PORT.md, "Getting the game into the IPA"). Leave empty for the engine-only
-        # build. Any value stops the run with that explanation until a choice is wired in.
-        description: "PLACEHOLDER: path to a generated game code folder (game/code). Leave EMPTY for the engine-only build."
+      with_game:
+        description: "With the game, from your encrypted main.dol (needs secrets GAME_IMAGE_URL, GAME_IMAGE_KEY, GAME_REPO_TOKEN). The IPA then goes ONLY to a private draft release."
         required: false
-        default: ""
-        type: string
+        default: false
+        type: boolean
       upload_draft:
-        description: "Attach the IPA to a private DRAFT release (ios-rust-draft-<run>), never ios-latest"
+        description: "Engine-only build: also attach the IPA to a private DRAFT release (ios-rust-draft-<run>), never ios-latest. (A build with the game always does.)"
         required: false
         default: false
         type: boolean
@@ -48,13 +55,12 @@ jobs:
   ipa:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.with_game && 180 || 90 }} # the game's own code is a long build
     permissions:
       contents: write # only used by the optional draft release step
     env:
       GH_TOKEN: ${{ github.token }}
-      GAME_CODE: ${{ inputs.game_code }}
-      UPLOAD_DRAFT: ${{ inputs.upload_draft }}
+      WITH_GAME: ${{ inputs.with_game }}
     steps:
       - name: Check out (git only)
         run: |
@@ -65,15 +71,15 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -1 --oneline
 
-      - name: The game's code (placeholder)
+      - name: What is built
         run: |
           set -euo pipefail
-          if [ -n "$GAME_CODE" ]; then
-            echo "::error::game_code is a placeholder: no way of getting the recompiled game into the IPA has been chosen yet (docs/IOS_PORT.md, 'Getting the game into the IPA'). Leave it empty for the engine-only build."
-            exit 1
-          fi
           if [ -e game/code ]; then echo "::error::game/code is in the checkout: it must never be committed"; exit 1; fi
-          echo "Engine only: game/stand-in takes the place of the game's code."
+          if [ "$WITH_GAME" = true ]; then
+            echo "With the game, from the encrypted main.dol of the secrets: the IPA goes only to a private draft release."
+          else
+            echo "Engine only: game/stand-in takes the place of the game's code."
+          fi
 
       - name: Rust for iOS
         run: |
@@ -92,7 +98,19 @@ jobs:
       - name: MoltenVK and SDL 3 for iOS
         run: ios/fetch-deps.sh
 
+      - name: The game's code, from your encrypted main.dol (private)
+        if: ${{ inputs.with_game }}
+        env:
+          GAME_IMAGE_URL: ${{ secrets.GAME_IMAGE_URL }}
+          GAME_IMAGE_KEY: ${{ secrets.GAME_IMAGE_KEY }}
+          GAME_REPO_TOKEN: ${{ secrets.GAME_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          ios/ci-game-code.sh
+
       - name: Build the engine-only IPA
+        if: ${{ !inputs.with_game }}
         run: |
           set -euo pipefail
           ios/build-ipa.sh --stand-in --no-fetch --out "$RUNNER_TEMP/ipa" --build "${GITHUB_RUN_NUMBER}"
@@ -106,16 +124,62 @@ jobs:
             echo "- unsigned; game/stand-in in place of the game's code: it does not play"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Attach to a private draft release (optional, never ios-latest)
-        if: ${{ inputs.upload_draft }}
+      - name: Build the IPA with the game (private)
+        if: ${{ inputs.with_game }}
+        run: |
+          set -euo pipefail
+          set +x
+          log="$RUNNER_TEMP/build-$RANDOM$RANDOM.log"
+          # Compiler messages quote source lines, and here the source is made from the game: the log
+          # is kept on the runner and shown with every quoted line ("  12 |  ...") left out.
+          shown() { grep -vE '^[[:space:]]*[0-9]*[[:space:]]*\|' "$log" | grep -vE '^[[:space:]]*\.\.\.$' || true; }
+          if ! RUSTFLAGS="--cap-lints=allow" ios/build-ipa.sh --game-code game/code --no-fetch --out "$RUNNER_TEMP/ipa" --build "${GITHUB_RUN_NUMBER}" > "$log" 2>&1; then
+            echo "::error::the build with the game failed; its messages without quoted source:"
+            shown | tail -n 300
+            rm -f "$log"
+            exit 1
+          fi
+          shown | tail -n 20
+          rm -f "$log"
+          ipa="$RUNNER_TEMP/ipa/CosmicCoop-iOS-PRIVATE-with-game-unsigned.ipa"
+          {
+            echo "### iOS (Rust) IPA with the game: PRIVATE"
+            echo ""
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- file: \`$(basename "$ipa")\`, $(du -h "$ipa" | cut -f1)"
+            echo "- SHA-256: \`$(shasum -a 256 "$ipa" | cut -d' ' -f1)\`"
+            echo "- unsigned; holds code made from your game: keep it on your own devices"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Take the game's code off the runner
+        if: ${{ always() && inputs.with_game }}
+        run: rm -rf game/code game/target
+
+      - name: Attach to a private draft release (never ios-latest)
+        if: ${{ inputs.upload_draft || inputs.with_game }}
         run: |
           set -euo pipefail
           tag="ios-rust-draft-${GITHUB_RUN_NUMBER}"
-          case "$tag" in ios-latest) echo "::error::refusing to touch ios-latest"; exit 1 ;; esac
-          ipa="$RUNNER_TEMP/ipa/CosmicCoop-iOS-engine-only-unsigned.ipa"
+          # Only ever a tag of this form: never ios-latest, never any other release.
+          if ! [[ "$tag" =~ ^ios-rust-draft-[0-9]+$ ]] || [ "$tag" = ios-latest ]; then echo "::error::refusing to touch release $tag"; exit 1; fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "::error::release $tag exists already"; exit 1; fi
+          if [ "$WITH_GAME" = true ]; then
+            ipa="$RUNNER_TEMP/ipa/CosmicCoop-iOS-PRIVATE-with-game-unsigned.ipa"
+            title="iOS (Rust) build ${GITHUB_RUN_NUMBER} with the game: PRIVATE"
+            notes="PRIVATE. Unsigned IPA from $GITHUB_SHA with code made from the owner's own game. Draft: only people with write access see it. Never publish this release. Built by the ios-rust workflow. Not ios-latest."
+          else
+            ipa="$RUNNER_TEMP/ipa/CosmicCoop-iOS-engine-only-unsigned.ipa"
+            title="iOS (Rust) engine-only build ${GITHUB_RUN_NUMBER}"
+            notes="Unsigned engine-only IPA from $GITHUB_SHA (game/stand-in: does not play). Built by the ios-rust workflow. Not ios-latest."
+          fi
           # A draft release is seen only by people who can write to the repository, and its tag is
           # made only if it is ever published (by hand).
           gh release create "$tag" "$ipa" --repo "$GITHUB_REPOSITORY" --draft --prerelease \
-            --target "$GITHUB_SHA" --title "iOS (Rust) engine-only build ${GITHUB_RUN_NUMBER}" \
-            --notes "Unsigned engine-only IPA from $GITHUB_SHA (game/stand-in: does not play). Built by the ios-rust workflow. Not ios-latest."
-          echo "Draft release: $tag" >> "$GITHUB_STEP_SUMMARY"
+            --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+          # Make sure it is a draft; delete it if it is not.
+          draft="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+          if [ "$draft" != true ]; then
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+            echo "::error::the release was not a draft, so it was deleted"; exit 1
+          fi
+          echo "Draft release: $tag (private: only people with write access see it)" >> "$GITHUB_STEP_SUMMARY"
