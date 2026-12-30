@@ -405,6 +405,8 @@ const char* const kIosMinFrameDuration = "0.0166667";  // 1/60 s
 //   wait      the game's CPU waiting for that worker (graphics are the bottleneck when this is large)
 //   GPU       waiting for the GPU (EFB copies read back)
 //   gaps      audio underruns this second; xN.NN: the audio is time-stretched to the game's speed
+// The line starts with what runs the game's code: JIT (the PowerPC JIT) or INTERP (the interpreter),
+// and with INTERP a second line says why (no JIT enabled for the app, ...; jitStatus()).
 struct PerfReadout {
     bool enabled = false;
     Uint64 lastNs = 0;
@@ -454,19 +456,27 @@ struct PerfReadout {
         g2c::Machine::AudioStats a;
         if (!guiStats) a = m.takeAudioStats();
         const double speed = frames / secs / 60.0;
-        char buf[160];
-        int n = std::snprintf(buf, sizeof buf, "Game %d%%  CPU %.1f  GX %.1f  wait %.1f  GPU %.1f ms", static_cast<int>(std::lround(speed * 100)), ms[0], ms[2], ms[1], ms[3]);
+        char buf[320];
+        const bool jit = m.interp().jit() != nullptr;
+        int n = std::snprintf(buf, sizeof buf, "%s  Game %d%%  CPU %.1f  GX %.1f  wait %.1f  GPU %.1f ms", jit ? "JIT" : "INTERP",
+                              static_cast<int>(std::lround(speed * 100)), ms[0], ms[2], ms[1], ms[3]);
         if (a.open && n > 0 && n < static_cast<int>(sizeof buf))
             n += std::snprintf(buf + n, sizeof buf - n, "  gaps %u", a.dry);
         if (a.open && a.minTempo < 0.999 && n > 0 && n < static_cast<int>(sizeof buf))
             std::snprintf(buf + n, sizeof buf - n, "  x%.2f", a.minTempo);
         line = buf;
+        if (!jit) {
+            std::string why = g2c::jitStatus();
+            if (why.rfind("INTERP: ", 0) == 0) why = why.substr(8);
+            line += "\n" + why;
+        }
         logSecs += secs, logVi += frames, logDry += a.dry, logShortMs += a.shortMs, logMinTempo = std::min(logMinTempo, a.minTempo);
         for (int i = 0; i < 4; i++) logMs[i] += ms[i] * frames;
         if (logSecs >= 10.0) {
             const double f = std::max(1.0, logVi);
-            std::snprintf(buf, sizeof buf, "[perf] game speed %.0f%% (%.1f VI/s); per frame: CPU %.1f ms, GX worker %.1f, waiting for GX %.1f, GPU wait %.1f; audio gaps %u (%.0f ms), stretch x%.2f",
-                          logVi / logSecs / 60.0 * 100.0, logVi / logSecs, logMs[0] / f, logMs[2] / f, logMs[1] / f, logMs[3] / f, logDry, logShortMs, logMinTempo);
+            std::snprintf(buf, sizeof buf, "[perf] game speed %.0f%% (%.1f VI/s); per frame: CPU %.1f ms, GX worker %.1f, waiting for GX %.1f, GPU wait %.1f; audio gaps %u (%.0f ms), stretch x%.2f; %s",
+                          logVi / logSecs / 60.0 * 100.0, logVi / logSecs, logMs[0] / f, logMs[2] / f, logMs[1] / f, logMs[3] / f, logDry, logShortMs, logMinTempo,
+                          g2c::jitStatus().c_str());
             log(std::string(buf));
             logSecs = logVi = logShortMs = 0, logDry = 0, logMinTempo = 1;
             for (double& x : logMs) x = 0;
