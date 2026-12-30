@@ -5,7 +5,11 @@
 //   g2c_interp_selftest --cases N       number of random cases (default 200000)
 //   g2c_interp_selftest --trace FILE    write each random case's running digest to FILE
 //   g2c_interp_selftest --jit N         also run the x86-64 JIT's differential self-test (N cases; skipped without the JIT)
-//   g2c_interp_selftest --with-jit      run the known-answer programs through the JIT dispatcher too (x86-64)
+//   g2c_interp_selftest --with-jit      run the known-answer programs through the JIT dispatcher too
+//   g2c_interp_selftest --jit-blocks N  differential test of whole blocks: N random blocks (2-16 words with
+//                                       branches inside the block, loads, stores, FP) run through the JIT
+//                                       dispatcher and through the interpreter from identical states
+//                                       (x86-64 and arm64 JIT builds; skipped without a JIT)
 //
 // The known-answer programs (loops, calls, loads and stores, paired singles, the decrementer
 // interrupt, hooks, rewritten code, unmapped fetches, unimplemented words) must give the values
@@ -350,13 +354,8 @@ void knownAnswers() {
     }
 }
 
-// ---- random cases
-u64 randomDigest(u32 cases) {
-    Rig r;
-    std::mt19937 rng(20261226);
-    auto r32 = [&] { return static_cast<u32>(rng()); };
-    constexpr u32 kScratch = 0x800F0000, kScratchLen = 0x30000, kPc = 0x80200000;
-    std::vector<u8> init(kScratchLen), after(kScratchLen);
+// One random instruction word, from the mix the random digest uses.
+u32 randomInsn(std::mt19937& rng) {
     static const u32 kOps[] = {14, 15, 12, 13, 8, 7, 11, 10, 24, 25, 26, 27, 28, 29, 20, 21, 23, 32, 33, 34, 35, 40, 41, 42, 43,
                                36, 37, 38, 39, 44, 45, 46, 47, 18, 16, 19, 19, 31, 31, 31, 31, 31, 31, 31, 31,
                                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61, 59, 59, 59, 63, 63, 63, 63, 4, 4, 4, 4, 4, 3, 17, 0, 1};
@@ -364,7 +363,7 @@ u64 randomDigest(u32 cases) {
                                 124, 284, 24, 536, 26, 954, 922, 792, 824, 0, 32, 19, 339, 467, 23, 55, 87, 119, 279, 311, 343, 375,
                                 83, 144, 146, 86, 54, 278, 246, 470, 854, 534, 790, 662, 918, 595, 210, 659, 242, 371,
                                 151, 183, 215, 247, 407, 439, 535, 567, 599, 631, 663, 695, 727, 759, 983, 598, 1014, 4, 982, 777};
-    auto randomWord = [&]() {
+    auto r32 = [&] { return static_cast<u32>(rng()); };
         const u32 op = kOps[rng() % (sizeof(kOps) / sizeof(kOps[0]))];
         u32 w = (op << 26) | (r32() & 0x03FFFFFF);
         if (op == 19) {
@@ -391,7 +390,16 @@ u64 randomDigest(u32 cases) {
             else w = (w & ~(0x3FFu << 1)) | (x << 1);
         }
         return w;
-    };
+    }
+
+// ---- random cases
+u64 randomDigest(u32 cases) {
+    Rig r;
+    std::mt19937 rng(20261226);
+    auto r32 = [&] { return static_cast<u32>(rng()); };
+    constexpr u32 kScratch = 0x800F0000, kScratchLen = 0x30000, kPc = 0x80200000;
+    std::vector<u8> init(kScratchLen), after(kScratchLen);
+    auto randomWord = [&]() { return randomInsn(rng); };
     u64 h = 0xCBF29CE484222325ull;
     for (auto& x : init) x = static_cast<u8>(rng());
     r.mem.copy_in(kScratch, init.data(), kScratchLen);
@@ -460,6 +468,138 @@ u64 randomDigest(u32 cases) {
     return h;
 }
 
+
+// ---- JIT differential, whole blocks (--jit-blocks)
+// Two machines from identical states: one runs the interpreter, the other the JIT dispatcher (blocks
+// linked to each other, budget, exits and fallbacks as in the game). The JIT runs first with a budget;
+// the interpreter then runs exactly as many instructions as the JIT retired (a compiled block may run
+// past the budget to its end), and one more step when the JIT stopped at a halt, which must stop it too. Every register,
+// the stop reason, the retired count, the timebase and a scratch memory window must match bit for bit.
+int jitBlocks(u32 cases) {
+    if (!G2C_HAS_JIT) {
+        std::printf("JIT block differential: skipped (no JIT in this build)\n");
+        return 0;
+    }
+    Rig ra, rb;
+    ra.in.enableJit(false);  // (--with-jit gives every Rig one)
+    rb.in.enableJit(true);
+    if (!rb.in.jit()) {
+        std::printf("JIT block differential: skipped (%s)\n", jitStatus().c_str());
+        return 0;
+    }
+    std::mt19937 rng(20261229);
+    auto r32 = [&] { return static_cast<u32>(rng()); };
+    constexpr u32 kScratch = 0x800F0000, kScratchLen = 0x30000, kPc = 0x80200000;
+    std::vector<u8> init(kScratchLen), afterA(kScratchLen), afterB(kScratchLen);
+    u32 fails = 0, compared = 0, halted = 0;
+    u64 insnsRun = 0;
+    for (u32 it = 0; it < cases && fails < 20; it++) {
+        const u32 n = 2 + rng() % 15;
+        u32 words[17];
+        // Every other case keeps to words the interpreter runs and branches that stay in the block, so
+        // blocks run longer (loops included) before anything halts.
+        const bool clean = it & 1;
+        for (u32 i = 0; i < n; i++) {
+            u32 w = randomInsn(rng);
+            u32 op = w >> 26;
+            while (clean && (op == 0 || op == 1 || op == 17 || (op == 19 && ((w >> 1) & 0x3FF) == 999) ||
+                             (op == 19 && ((w >> 1) & 0x3FF) == 50) || (op == 31 && ((w >> 1) & 0x3FF) == 777) ||
+                             (op == 31 && ((w >> 1) & 0x3FF) == 146))) {
+                w = randomInsn(rng);
+                op = w >> 26;
+            }
+            const s32 span = static_cast<s32>(n) + 1;
+            const s32 rel = clean ? (static_cast<s32>(rng() % (n + 1)) - static_cast<s32>(i)) * 4
+                                  : (static_cast<s32>(rng() % (2 * span + 1)) - span) * 4;  // inside the block, or just past it
+            if (op == 16) w = (w & ~0xFFFFu) | (static_cast<u32>(rel) & 0xFFFC) | (w & 1);
+            if (op == 18) w = (w & 0xFC000001u) | (static_cast<u32>(rel) & 0x03FFFFFC);
+            words[i] = w;
+        }
+        words[n] = 18u << 26;  // b . (a loop the budget ends)
+        for (u32 i = 0; i < 32; i++) {
+            ra.c.gpr[i] = (rng() & 1) && !clean ? r32() : (kScratch + 0x10000 + (r32() & 0xFFFC));
+            if (rng() % 4 == 0) ra.c.gpr[i] = r32() & 0xFF;
+        }
+        for (u32 i = 0; i < 32; i++) {
+            const u32 k = rng() % 5;
+            f64 v;
+            if (k == 0) v = static_cast<f64>(std::bit_cast<f32>(r32()));
+            else if (k == 1) v = std::bit_cast<f64>((static_cast<u64>(r32()) << 32) | r32());
+            else if (k == 2) v = static_cast<f64>(static_cast<s32>(r32() % 2001) - 1000) / 8.0;
+            else if (k == 3) { static const f64 kSp[] = {0.0, -0.0, 1.0, -1.0, 1e300, -1e-300, 3.4e38, 1e-45}; v = kSp[rng() % 8]; }
+            else v = static_cast<f64>(static_cast<f32>((static_cast<s32>(r32() % 20001) - 10000) / 77.0));
+            ra.c.fpr[i].ps0 = v;
+            ra.c.fpr[i].ps1 = (rng() & 1) ? v * 0.5 : static_cast<f64>(std::bit_cast<f32>(r32()));
+        }
+        for (u32 i = 0; i < 8; i++) ra.c.gqr[i] = (rng() & 1) ? 0 : (r32() & 0x3F073F07);
+        ra.c.setCrValue(r32());
+        ra.c.xer = r32() & 0xE0000000u;
+        ra.c.lr = (rng() & 1) ? kPc + 4 * (rng() % (n + 1)) : r32();
+        ra.c.ctr = (rng() & 1) ? (r32() & 3) : (rng() & 1) ? kPc + 4 * (rng() % (n + 1)) : r32();
+        ra.c.msr = (rng() % 8 == 0) ? 0x0032u : 0x2032u;
+        ra.c.srr0 = r32(), ra.c.srr1 = r32() | 0x2000u;
+        ra.c.fpscr = r32() & 0xFFFFF0FFu;
+        ra.c.dec = 0x7FFFFFFF, ra.c.tb = r32();
+        ra.c.spr[272] = r32(), ra.c.spr[275] = r32(), ra.c.spr[1008] = r32();
+        ra.c.pc = kPc;
+        ra.c.insns = rng() % 24;
+        // the same state on the JIT machine
+        CpuContext& a = ra.c;
+        CpuContext& b = rb.c;
+        std::memcpy(b.gpr, a.gpr, sizeof a.gpr), std::memcpy(b.fpr, a.fpr, sizeof a.fpr), std::memcpy(b.crf, a.crf, sizeof a.crf);
+        std::memcpy(b.gqr, a.gqr, sizeof a.gqr), std::memcpy(b.spr, a.spr, sizeof a.spr), std::memcpy(b.sr, a.sr, sizeof a.sr);
+        b.lr = a.lr, b.ctr = a.ctr, b.xer = a.xer, b.fpscr = a.fpscr, b.msr = a.msr, b.pc = a.pc, b.srr0 = a.srr0, b.srr1 = a.srr1;
+        b.dec = a.dec, b.tb = a.tb, b.insns = a.insns;
+        for (auto& x : init) x = static_cast<u8>(rng());
+        for (Rig* r : {&ra, &rb}) {
+            r->mem.copy_in(kScratch, init.data(), kScratchLen);
+            for (u32 i = 0; i <= n; i++) r->mem.write32(kPc + i * 4, words[i]);
+            r->in.clearHalt();
+        }
+        rb.in.jit()->invalidateAll();
+        const u64 startInsns = a.insns;
+        const u64 budget = 8 + rng() % 120;
+        const auto sb = rb.in.run(budget);
+        auto sa = ra.in.run(b.insns - startInsns);
+        if (sb != Interpreter::Stop::Budget && sa == Interpreter::Stop::Budget) sa = ra.in.run(1);  // where the JIT stopped
+        insnsRun += b.insns - startInsns;
+        if (sb != Interpreter::Stop::Budget) halted++;
+        ra.mem.copy_out(afterA.data(), kScratch, kScratchLen);
+        rb.mem.copy_out(afterB.data(), kScratch, kScratchLen);
+        compared++;
+        const bool ok = sa == sb && std::memcmp(a.gpr, b.gpr, sizeof a.gpr) == 0 && std::memcmp(a.fpr, b.fpr, sizeof a.fpr) == 0 &&
+                        a.crValue() == b.crValue() && a.xer == b.xer && a.lr == b.lr && a.ctr == b.ctr && a.msr == b.msr && a.pc == b.pc &&
+                        a.srr0 == b.srr0 && a.srr1 == b.srr1 && a.fpscr == b.fpscr && a.insns == b.insns && a.tb == b.tb && a.dec == b.dec &&
+                        std::memcmp(a.gqr, b.gqr, sizeof a.gqr) == 0 && std::memcmp(a.spr, b.spr, sizeof a.spr) == 0 &&
+                        std::memcmp(a.sr, b.sr, sizeof a.sr) == 0 && afterA == afterB;
+        if (!ok) {
+            fails++;
+            std::printf("  [jit-blocks] MISMATCH case %u (stop interp %u jit %u, budget %llu):", it, static_cast<u32>(sa), static_cast<u32>(sb),
+                        static_cast<unsigned long long>(budget));
+            for (u32 i = 0; i <= n; i++) std::printf(" %08X", words[i]);
+            std::printf("\n");
+            for (u32 i = 0; i < 32; i++)
+                if (a.gpr[i] != b.gpr[i]) std::printf("    r%u interp %08X jit %08X\n", i, a.gpr[i], b.gpr[i]);
+            for (u32 i = 0; i < 32; i++)
+                if (std::memcmp(&a.fpr[i], &b.fpr[i], sizeof(PairedSingle)))
+                    std::printf("    f%u interp %a/%a jit %a/%a\n", i, a.fpr[i].ps0, a.fpr[i].ps1, b.fpr[i].ps0, b.fpr[i].ps1);
+            if (a.crValue() != b.crValue()) std::printf("    cr interp %08X jit %08X\n", a.crValue(), b.crValue());
+            if (a.xer != b.xer) std::printf("    xer interp %08X jit %08X\n", a.xer, b.xer);
+            if (a.lr != b.lr || a.ctr != b.ctr) std::printf("    lr/ctr interp %08X/%08X jit %08X/%08X\n", a.lr, a.ctr, b.lr, b.ctr);
+            if (a.pc != b.pc || a.insns != b.insns)
+                std::printf("    pc/insns interp %08X/%llu jit %08X/%llu\n", a.pc, static_cast<unsigned long long>(a.insns), b.pc,
+                            static_cast<unsigned long long>(b.insns));
+            if (a.msr != b.msr || a.srr0 != b.srr0 || a.srr1 != b.srr1)
+                std::printf("    msr/srr0/srr1 interp %08X/%08X/%08X jit %08X/%08X/%08X\n", a.msr, a.srr0, a.srr1, b.msr, b.srr0, b.srr1);
+            if (a.tb != b.tb || a.dec != b.dec) std::printf("    tb/dec differ\n");
+            if (afterA != afterB) std::printf("    memory differs\n");
+        }
+    }
+    std::printf("JIT block differential: %u blocks compared (%llu instructions, %u ended in a halt), %u mismatches\n", compared,
+                static_cast<unsigned long long>(insnsRun), halted, fails);
+    return fails ? 1 : 0;
+}
+
 double bench(const char* name, std::vector<u32> (*make)(u32, u32&), u32 n, u64 insns) {
     Rig r;
     for (u32 i = 0; i < 64; i++) r.mem.write32(kData + i * 4, 0x3F400000u + i);  // floats near 0.75
@@ -482,22 +622,25 @@ double bench(const char* name, std::vector<u32> (*make)(u32, u32&), u32 n, u64 i
 }  // namespace
 
 int main(int argc, char** argv) {
-    u32 cases = 200000, jitCases = 0;
+    u32 cases = 200000, jitCases = 0, jitBlockCases = 0;
     double benchM = 0;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--cases" && i + 1 < argc) cases = static_cast<u32>(std::atoi(argv[++i]));
         else if (a == "--jit" && i + 1 < argc) jitCases = static_cast<u32>(std::atoi(argv[++i]));
+        else if (a == "--jit-blocks" && i + 1 < argc) jitBlockCases = static_cast<u32>(std::atoi(argv[++i]));
         else if (a == "--with-jit") gWithJit = true;
         else if (a == "--trace" && i + 1 < argc) gTrace = std::fopen(argv[++i], "w");
         else if (a == "--bench") benchM = (i + 1 < argc && argv[i + 1][0] != '-') ? std::atof(argv[++i]) : 100.0;
     }
-    if (gWithJit) std::printf("(through the JIT dispatcher%s)\n", G2C_HAS_JIT ? "" : ": not in this build, interpreter only");
+    if (gWithJit) std::printf("(through the JIT dispatcher)\n");
     knownAnswers();
+    if (gWithJit) std::printf("backend: %s\n", jitStatus().c_str());
     if (jitCases) {
         const int r = runJitSelfTest(jitCases);
         if (r != 0 && r != 77) gFails++;
     }
+    if (jitBlockCases && jitBlocks(jitBlockCases) != 0) gFails++;
     const u64 digest = randomDigest(cases);
     std::printf("random cases: %u, digest %016llX\n", cases, static_cast<unsigned long long>(digest));
     if (benchM > 0) {

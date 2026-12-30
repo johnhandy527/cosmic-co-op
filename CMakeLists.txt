@@ -10,27 +10,37 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # The guest CPU is deliberately buildable without SDL, networking, graphics, or desktop services.
-# xbyak emits x86-64 machine code; every other architecture uses the interpreter-only backend.
+# Two PowerPC block JIT backends: x86-64 (xbyak, runtime/ppc/jit.cpp) and arm64 (the in-tree encoder
+# runtime/ppc/a64_emitter.hpp, runtime/ppc/jit_arm64.cpp; Linux, macOS and iOS). Every other target,
+# Windows on ARM and universal (multi-architecture) Apple builds use the interpreter-only backend.
 set(G2C_PPC_JIT_DEFAULT OFF)
+set(G2C_PPC_JIT_BACKEND "")
 set(G2C_PPC_JIT_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
 # On Apple the host processor does not necessarily describe the target slices.
 # A universal binary must use the interpreter in every slice.
 if(APPLE AND CMAKE_OSX_ARCHITECTURES)
     set(G2C_PPC_JIT_ARCH "${CMAKE_OSX_ARCHITECTURES}")
 endif()
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
-   (G2C_PPC_JIT_ARCH MATCHES "^(x86_64|AMD64|amd64)$" OR
-    (MSVC AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64")))
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND
+       (G2C_PPC_JIT_ARCH MATCHES "^(x86_64|AMD64|amd64)$" OR (MSVC AND CMAKE_GENERATOR_PLATFORM STREQUAL "x64")))
+        set(G2C_PPC_JIT_BACKEND "x86_64")
+    elseif(G2C_PPC_JIT_ARCH MATCHES "^(arm64|aarch64|ARM64)$" AND NOT MSVC AND NOT WIN32 AND
+           CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|iOS)$")
+        set(G2C_PPC_JIT_BACKEND "arm64")
+    endif()
+endif()
+if(G2C_PPC_JIT_BACKEND)
     set(G2C_PPC_JIT_DEFAULT ON)
 endif()
-option(G2C_ENABLE_PPC_JIT "Build the x86-64 PowerPC block JIT" ${G2C_PPC_JIT_DEFAULT})
+option(G2C_ENABLE_PPC_JIT "Build the PowerPC block JIT (x86-64 or arm64 backend)" ${G2C_PPC_JIT_DEFAULT})
 option(G2C_BUILD_GUEST_CPU_ONLY "Configure only the SDL-free guest CPU/interpreter library" OFF)
-if(G2C_ENABLE_PPC_JIT AND NOT G2C_PPC_JIT_DEFAULT)
-    message(FATAL_ERROR "G2C_ENABLE_PPC_JIT requires an x86/x86-64 target; use the interpreter backend on ARM64")
+if(G2C_ENABLE_PPC_JIT AND NOT G2C_PPC_JIT_BACKEND)
+    message(FATAL_ERROR "G2C_ENABLE_PPC_JIT requires an x86-64 or arm64 (Linux, macOS, iOS) single-architecture target; use the interpreter backend here")
 endif()
 
 include(FetchContent)
-if(G2C_ENABLE_PPC_JIT)
+if(G2C_ENABLE_PPC_JIT AND G2C_PPC_JIT_BACKEND STREQUAL "x86_64")
     FetchContent_Declare(xbyak
         GIT_REPOSITORY https://github.com/herumi/xbyak.git
         GIT_TAG v7.07
@@ -40,18 +50,24 @@ if(G2C_ENABLE_PPC_JIT)
         FetchContent_Populate(xbyak)
     endif()
     set(G2C_PPC_JIT_SOURCE runtime/ppc/jit.cpp runtime/ppc/jit_test.cpp)
+elseif(G2C_ENABLE_PPC_JIT)
+    set(G2C_PPC_JIT_SOURCE runtime/ppc/jit_arm64.cpp runtime/ppc/jit_memory.cpp runtime/ppc/jit_test.cpp)
 else()
     set(G2C_PPC_JIT_SOURCE runtime/ppc/jit_stub.cpp)
 endif()
+message(STATUS "Galaxy2Coop: PowerPC JIT ${G2C_ENABLE_PPC_JIT} (${G2C_PPC_JIT_BACKEND})")
 
 add_library(g2c_guest_cpu STATIC
     runtime/dispatch.cpp
     runtime/dol.cpp
     runtime/ppc/interpreter.cpp
+    runtime/ppc/jit_common.cpp
     ${G2C_PPC_JIT_SOURCE})
 target_include_directories(g2c_guest_cpu PUBLIC runtime)
 if(G2C_ENABLE_PPC_JIT)
-    target_include_directories(g2c_guest_cpu PRIVATE ${xbyak_SOURCE_DIR})
+    if(G2C_PPC_JIT_BACKEND STREQUAL "x86_64")
+        target_include_directories(g2c_guest_cpu PRIVATE ${xbyak_SOURCE_DIR})
+    endif()
     target_compile_definitions(g2c_guest_cpu PUBLIC G2C_HAS_PPC_JIT=1)
 else()
     target_compile_definitions(g2c_guest_cpu PUBLIC G2C_HAS_PPC_JIT=0)
@@ -66,6 +82,20 @@ if(G2C_SELF_TESTS AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_executable(g2c_interp_selftest tools/interp_selftest.cpp)
     target_link_libraries(g2c_interp_selftest PRIVATE g2c_guest_cpu)
     add_test(NAME interp-selftest COMMAND g2c_interp_selftest --cases 50000)
+    # The arm64 JIT's encoder against the assembler's words (pure encoding: any host).
+    add_executable(g2c_a64_emitter_test tools/a64_emitter_test.cpp)
+    target_include_directories(g2c_a64_emitter_test PRIVATE runtime)
+    add_test(NAME a64-emitter COMMAND g2c_a64_emitter_test)
+    # JIT builds: the differential tests (single instructions, compare + branch pairs, whole blocks
+    # through the dispatcher) against the interpreter, which must agree bit for bit.
+    if(G2C_ENABLE_PPC_JIT)
+        add_test(NAME jit-differential COMMAND g2c_interp_selftest --cases 1000 --with-jit --jit 20000 --jit-blocks 20000)
+        if(G2C_PPC_JIT_BACKEND STREQUAL "arm64" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # the same with separate write and execute mappings of the code, as on iOS
+            add_test(NAME jit-differential-dual-map COMMAND g2c_interp_selftest --cases 1000 --with-jit --jit 5000 --jit-blocks 5000)
+            set_tests_properties(jit-differential-dual-map PROPERTIES ENVIRONMENT "G2C_JIT_DUAL_MAP=1")
+        endif()
+    endif()
     add_executable(g2c_audio_stretch_test tools/audio_stretch_test.cpp runtime/audio_stretch.cpp)
     target_include_directories(g2c_audio_stretch_test PRIVATE runtime)
     add_test(NAME audio-stretch COMMAND g2c_audio_stretch_test)
