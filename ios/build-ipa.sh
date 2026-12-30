@@ -113,10 +113,13 @@ echo "== checking the app"
 file "$app/sb4-game" | grep -q 'arm64' || { echo "error: the program is not arm64" >&2; exit 1; }
 # LC_BUILD_VERSION platform 2 is iOS (not the simulator, 7; not macOS, 1).
 otool -l "$app/sb4-game" | grep -A3 LC_BUILD_VERSION | grep -q 'platform 2' || { echo "error: the program is not built for iOS devices" >&2; exit 1; }
+echo "   ok: arm64, LC_BUILD_VERSION platform 2 (iOS devices)"
 nm -gU "$app/sb4-game" | grep -q ' _vkGetInstanceProcAddr$' || { echo "error: MoltenVK's vkGetInstanceProcAddr is not exported by the program (the renderer finds it there)" >&2; exit 1; }
+echo "   ok: nm -gU: $(nm -gU "$app/sb4-game" | grep ' _vkGetInstanceProcAddr$')"
 if otool -L "$app/sb4-game" | grep -v "$app" | grep -E '\.dylib|\.framework' | grep -vE '^\s*/(usr/lib|System/Library)/' | grep -q .; then
   echo "error: the program links a library from outside the system and the app:" >&2; otool -L "$app/sb4-game" >&2; exit 1
 fi
+echo "   ok: links only the system's libraries and frameworks"
 
 mkdir -p "$out"
 if [ "$mode" = stand-in ]; then

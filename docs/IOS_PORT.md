@@ -1,7 +1,9 @@
 # iOS port of the Rust tree (v0.9.8 on)
 
-Back to the [README](../README.md). Status: **scaffold**. The game's program type-checks for
-`aarch64-apple-ios`; nothing has been linked with Apple's SDK or run on a device yet. Branch
+Back to the [README](../README.md). Status: **engine links for iOS**. The engine-only IPA
+(game/stand-in) was built, linked with the iPhoneOS 18.5 SDK, checked (arm64, platform 2,
+`_vkGetInstanceProcAddr` exported, no outside libraries) and packed by `ios-rust.yml` on
+2026-12-30 (run 52848064698, 9.0 MB, macos-15-intel); nothing has run on a device yet. Branch
 `feat/ios-rust` (from `sync/upstream-v0.9.8`).
 
 Not to be confused with `crates/hw/src/ios`, which is the Wii's own IOS (the console's
@@ -308,8 +310,7 @@ build takes a macOS runner for the recompile and the long build of the game's co
 
 ## Remaining work, in order
 
-1. Run `ios/build-ipa.sh --stand-in` on a Mac (or dispatch `ios-rust.yml`): first real link with
-   the iPhoneOS SDK. Expect fixes in C build scripts or link flags.
+1. ~~First real link with the iPhoneOS SDK~~: done on CI (2026-12-30, engine only, no fixes needed).
 2. Install the engine-only IPA: it should open SDL's window, start Vulkan on MoltenVK and stop
    with "no game files" (the stand-in does not play). Read `Documents/game.log` in Files.
 3. Build with the game (set up the secrets above, then run `ios-rust.yml` with `with_game`, or
