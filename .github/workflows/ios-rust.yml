@@ -14,6 +14,12 @@
 name: ios-rust
 
 on:
+  # GitHub only lets a workflow be dispatched once it knows it, and it learns a workflow that is not
+  # on the default branch only from a run. This push trigger exists for that alone: a push that
+  # changes this file on feat/ios-rust makes a run whose job is skipped (no runner, no minutes).
+  push:
+    branches: [feat/ios-rust]
+    paths: [.github/workflows/ios-rust.yml]
   workflow_dispatch:
     inputs:
       game_code:
@@ -34,11 +40,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-rust-${{ github.ref }}
+  # The event is in the group so a push's skipped run never cancels a dispatched build.
+  group: ios-rust-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   ipa:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
