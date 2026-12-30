@@ -928,7 +928,7 @@ impl Default for FramerateCap {
     /// [`FramerateCap::Monitor`]); uncapped elsewhere, as it has been since the first release:
     /// there the cap is the player's to set, and nothing measured asks for another default.
     fn default() -> Self {
-        if cfg!(any(target_os = "linux", target_os = "android")) { Self::Monitor } else { Self::Uncapped }
+        if cfg!(any(target_os = "linux", target_os = "android", target_os = "ios")) { Self::Monitor } else { Self::Uncapped }
     }
 }
 
@@ -1500,10 +1500,10 @@ impl Default for GraphicsSettings {
             framerate_custom: 144,
             vsync: Vsync::Off,
             internal_resolution: InternalResolution::Scale,
-            // A phone's screen, or a MacBook's, has more pixels than its graphics chip can draw at
+            // A phone's or an iPad's screen, or a MacBook's, has more pixels than its graphics chip can draw at
             // full speed.
-            internal_scale: if cfg!(any(target_os = "android", target_os = "macos")) { 0.5 } else { 1.0 },
-            msaa: if cfg!(any(target_os = "android", target_os = "macos")) { 1 } else { 4 },
+            internal_scale: if cfg!(any(target_os = "android", target_os = "ios", target_os = "macos")) { 0.5 } else { 1.0 },
+            msaa: if cfg!(any(target_os = "android", target_os = "ios", target_os = "macos")) { 1 } else { 4 },
             sharpening: 0,
             side_by_side: false,
             chroma_key: false,
@@ -3000,7 +3000,7 @@ mod tests {
     fn presets_are_the_settings_they_set() {
         // A new settings file is the Quality preset, but on a phone or a Mac draws less than any.
         let mut g = GraphicsSettings::default();
-        let less = cfg!(any(target_os = "android", target_os = "macos"));
+        let less = cfg!(any(target_os = "android", target_os = "ios", target_os = "macos"));
         assert_eq!(Preset::of(&g), (!less).then_some(Preset::Quality));
         g.path_tracing = true;
         g.side_by_side = true;
@@ -3380,7 +3380,7 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let s = Settings::default();
-        let monitor = cfg!(any(target_os = "linux", target_os = "android"));
+        let monitor = cfg!(any(target_os = "linux", target_os = "android", target_os = "ios"));
         assert_eq!(s.graphics.framerate_cap, if monitor { FramerateCap::Monitor } else { FramerateCap::Uncapped });
         assert!(s.graphics.frame_interpolation);
         assert!(s.graphics.hd_textures, "the HD texture pack is on by default");
@@ -3772,7 +3772,7 @@ mod tests {
         for needle in [
             "aspect_ratio = \"auto\"",
             "hud = \"centered_16_9\"",
-            if cfg!(any(target_os = "linux", target_os = "android")) { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
+            if cfg!(any(target_os = "linux", target_os = "android", target_os = "ios")) { "framerate_cap = \"monitor\"" } else { "framerate_cap = \"uncapped\"" },
             "performance_overlay = \"off\"",
             "window_mode = \"borderless\"",
         ] {

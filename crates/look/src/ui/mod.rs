@@ -176,7 +176,7 @@ impl NavInput {
 
 thread_local! {
     /// Whether the screens are a phone's (see [`phone`]).
-    static PHONE: Cell<bool> = const { Cell::new(cfg!(target_os = "android")) };
+    static PHONE: Cell<bool> = const { Cell::new(cfg!(any(target_os = "android", target_os = "ios"))) };
     /// Whether keys or a gamepad did the last thing on a phone's screens (see [`by_finger`]).
     static BY_KEYS: Cell<bool> = const { Cell::new(false) };
 }

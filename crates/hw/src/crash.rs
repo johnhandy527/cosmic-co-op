@@ -575,8 +575,8 @@ fn maps_line_place(line: &str, at: usize) -> Option<(String, usize)> {
 }
 
 /// From the dynamic loader (on the reporting thread: a Mac's fault arrives as a signal, whose
-/// handler asks nothing of it).
-#[cfg(target_os = "macos")]
+/// handler asks nothing of it). iOS has the same loader.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod place {
     pub fn of(at: usize) -> Option<(String, usize)> {
         // SAFETY: `dladdr` fills the structure given; its names live as long as the library.
@@ -590,7 +590,7 @@ mod place {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
 mod place {
     pub fn of(_at: usize) -> Option<(String, usize)> {
         None
@@ -700,7 +700,9 @@ fn now_stamps() -> (String, String) {
     (format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}"), format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"))
 }
 
-/// The last `count` lines of `text` that say something.
+/// The last `count` lines of `text` that say something. (Not yet read on iOS, whose log is a file
+/// in the app's Documents that `last_log_lines` does not look for.)
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 fn tail_lines(text: &str, count: usize) -> Vec<String> {
     let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
     lines[lines.len().saturating_sub(count)..].iter().map(|l| l.to_string()).collect()
@@ -1124,9 +1126,9 @@ mod fault {
         unsafe {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let main = libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             let main = libc::pthread_main_np() != 0;
-            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
             let main = false;
             if main {
                 name[..4].copy_from_slice(b"main");
@@ -1134,7 +1136,7 @@ mod fault {
             }
             #[cfg(any(target_os = "linux", target_os = "android"))]
             libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             libc::pthread_getname_np(libc::pthread_self(), name.as_mut_ptr().cast(), name.len());
         }
         name

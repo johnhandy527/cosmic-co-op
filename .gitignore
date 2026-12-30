@@ -48,3 +48,7 @@ texture-dump/
 *.jks
 *.keystore
 *.password
+
+# The iOS app (ios/): what its scripts fetch and build.
+/ios/deps
+/ios/build

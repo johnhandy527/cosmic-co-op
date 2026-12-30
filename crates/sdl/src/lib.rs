@@ -30,14 +30,21 @@ macro_rules! say {
 #[cfg(target_os = "android")]
 pub mod android;
 
+#[cfg(target_os = "ios")]
+pub mod ios;
+
 #[cfg(any(not(windows), feature = "windows"))]
 mod unix {
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::sync::{Mutex, OnceLock};
 
     /// The library's name on Linux, as SDL's own build gives it.
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
     pub const LIBRARY: &str = "libSDL3.so.0";
+    /// On iOS the app carries SDL as a framework of its own, beside the program in the `.app`
+    /// (`ios/build-ipa.sh`); one linked into the program itself is taken first (see `load`).
+    #[cfg(target_os = "ios")]
+    pub const LIBRARY: &str = "Frameworks/SDL3.framework/SDL3";
     #[cfg(windows)]
     pub const LIBRARY: &str = "SDL3.dll";
     /// On Android the APK carries it and `SDLActivity` has already loaded it.
@@ -56,6 +63,15 @@ mod unix {
     static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
 
     fn load() -> Result<Loaded, String> {
+        // iOS: an SDL linked into the program (a static SDL3.xcframework) is in its own image.
+        #[cfg(target_os = "ios")]
+        {
+            let this = libloading::Library::from(libloading::os::unix::Library::this());
+            // SAFETY: only looked up here; called below as SDL's header declares it.
+            if unsafe { this.get::<unsafe extern "C" fn() -> c_int>(b"SDL_GetVersion\0") }.is_ok() {
+                return finish(this);
+            }
+        }
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(LIBRARY))).filter(|path| path.is_file());
         // SAFETY: SDL's constructors do nothing that could not be done at any time.
         let (beside, refused) = match beside.map(|path| (unsafe { libloading::Library::new(&path) }, path)) {
@@ -73,6 +89,11 @@ mod unix {
                 None => format!("SDL 3 is not installed ({LIBRARY}: {e}); install your distribution's SDL 3 package (libsdl3, SDL3)"),
             })?,
         };
+        finish(library)
+    }
+
+    /// Checks that `library` is SDL 3.2 or newer, and takes the functions every caller needs.
+    fn finish(library: libloading::Library) -> Result<Loaded, String> {
         // SAFETY: both are declared as SDL's headers declare them.
         let get_version = unsafe { library.get::<unsafe extern "C" fn() -> c_int>(b"SDL_GetVersion\0") }.map_err(|e| format!("{LIBRARY} is not SDL 3: {e}"))?;
         let version = unsafe { get_version() };

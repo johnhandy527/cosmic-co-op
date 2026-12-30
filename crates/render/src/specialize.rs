@@ -563,7 +563,7 @@ impl Saved {
 }
 
 /// How `data`, written to a file now, is known again as unchanged (see [`unchanged`]).
-#[cfg(target_os = "android")]
+#[cfg(phone)]
 pub fn guarded(data: &[u8]) -> (usize, u64) {
     (data.len(), guard(data))
 }

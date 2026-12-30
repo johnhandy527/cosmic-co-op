@@ -3278,9 +3278,9 @@ fn save_pipeline_cache(device: &ash::Device, dual_source: bool, cache: vk::Pipel
             let written = specialize::save_cache(path, &cache_shaders(dual_source), &data);
             sb4_perf::slow("pipeline cache written", writing);
             match written {
-                #[cfg(target_os = "android")]
+                #[cfg(phone)]
                 Ok(()) => return Some(specialize::guarded(&data)),
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(phone))]
                 Ok(()) => {}
                 Err(e) => eprintln!("[render] could not write {}: {e}", path.display()),
             }
@@ -5326,7 +5326,7 @@ impl Renderer {
     /// Android: the window has a surface again after the app was in the background, another than
     /// the one it had, which the system took away: what is drawn on is made for this one. (Until
     /// it is there none is made: see [`Renderer::recreate_swapchain_now`].)
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     pub fn set_window(&mut self, window: crate::gpu::NativeWindow) {
         self.gpu.set_window(window);
         (self.recreate, self.surface_lost) = (true, true);
@@ -5334,7 +5334,7 @@ impl Renderer {
 
     /// Android: the app goes to the background, where the system may end it without a word: the
     /// pipelines made so far are written now, as they are when the game ends.
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     pub fn save_pipelines(&mut self) {
         // (The caches can be read while a compiling thread still adds to its own.)
         let d = self.gpu.device.clone();
@@ -5371,10 +5371,10 @@ impl Renderer {
 
     fn recreate_swapchain_now(&mut self) -> Result<()> {
         self.recreate = false;
-        // (Android: the window's surface went with the app to the background, and the one the
+        // (Android, iOS: the window's surface went with the app to the background, and the one the
         // window gives until it is back is gone: its own is made when it is there, in
         // `set_window`.)
-        let no_surface = cfg!(target_os = "android") && self.unseen;
+        let no_surface = cfg!(phone) && self.unseen;
         // Frame generation's context is made again for the new swapchain's size, with the old
         // one's presents done: first, as FSR's threads present on queues of their own, which
         // the wait for the whole GPU must not overlap.

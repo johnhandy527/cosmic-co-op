@@ -706,7 +706,7 @@ impl Menu {
     }
 
     /// Android: the app left the screen (`suspended`), and the game holds still, or it is back.
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     fn suspend(&mut self, suspended: bool) {
         self.hold.suspended = suspended;
         if suspended {
@@ -1524,7 +1524,7 @@ const PACE_PROBES_ENV: &str = "SB4_PACE_PROBES";
 /// Whether frames between are probed for (see [`PROBE_SETTLE`]): on a Mac and on Linux; on
 /// Android only where `switch` (from [`PACE_PROBES_ENV`]) says so, off until measured there.
 fn pace_probes(switch: Option<&str>) -> bool {
-    if cfg!(target_os = "android") { probes_switch(switch).unwrap_or(false) } else { cfg!(any(target_os = "macos", target_os = "linux")) }
+    if cfg!(phone) { probes_switch(switch).unwrap_or(false) } else { cfg!(any(target_os = "macos", target_os = "linux")) }
 }
 
 /// What [`PACE_PROBES_ENV`] says: on, off, or nothing it knows.
@@ -2822,7 +2822,7 @@ fn mouse_bit(button: sb4_settings::MouseButton) -> u8 {
 }
 
 /// Whether [`mouse_button`] was told that this one went down, and not yet that it went up.
-#[cfg(target_os = "android")]
+#[cfg(phone)]
 fn mouse_held(button: sb4_settings::MouseButton) -> bool {
     MOUSE_HELD.with(|m| m.get()) & mouse_bit(button) != 0
 }
@@ -3024,7 +3024,7 @@ fn finish_create(
     // FaceShip's own interpolation too.
     let mut pace = pace;
     pace.probes = pace_probes(std::env::var(PACE_PROBES_ENV).ok().as_deref());
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     eprintln!(
         "[render] pacing: {} Hz, cap {:?}, vsync {:?}, interpolation {}, probes {} ({PACE_PROBES_ENV})",
         refresh_rate.map_or("unknown".to_string(), |hz| hz.to_string()),
@@ -3497,7 +3497,7 @@ mod tests {
         assert_eq!(probes_switch(None), None);
         let desktop = cfg!(any(target_os = "macos", target_os = "linux"));
         for switch in [None, Some("1"), Some("0"), Some("maybe")] {
-            let expected = if cfg!(target_os = "android") { switch == Some("1") } else { desktop };
+            let expected = if cfg!(phone) { switch == Some("1") } else { desktop };
             assert_eq!(pace_probes(switch), expected, "{switch:?}");
         }
     }

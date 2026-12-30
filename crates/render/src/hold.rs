@@ -62,7 +62,7 @@ impl Hold {
     }
 
     /// The game goes on, whatever was asked of it last: what is wanted is asked again.
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     pub fn forget(&mut self) {
         self.asked = Held::default();
     }

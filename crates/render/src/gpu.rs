@@ -722,14 +722,15 @@ pub(crate) enum NativeWindow {
     /// A Win32 window (`HWND`) and its program's module (`HINSTANCE`).
     #[cfg(windows)]
     Win32 { hwnd: isize, hinstance: isize },
-    /// The layer of the window's view (a `CAMetalLayer`).
-    #[cfg(target_os = "macos")]
+    /// The layer of the window's view (a `CAMetalLayer`): AppKit's on macOS, on iOS the one SDL's
+    /// Metal view has.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     Metal { layer: *mut c_void },
     /// An X11 window on an Xlib connection (`Display*`).
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     Xlib { display: usize, window: u64 },
     /// A Wayland surface (`wl_surface*`) on its connection (`wl_display*`).
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     Wayland { display: usize, surface: usize },
     /// An Android window (`ANativeWindow*`).
     #[cfg(target_os = "android")]
@@ -747,11 +748,11 @@ impl NativeWindow {
         match self {
             #[cfg(windows)]
             NativeWindow::Win32 { .. } => ash::khr::win32_surface::NAME,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             NativeWindow::Metal { .. } => ash::ext::metal_surface::NAME,
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
             NativeWindow::Xlib { .. } => ash::khr::xlib_surface::NAME,
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
             NativeWindow::Wayland { .. } => ash::khr::wayland_surface::NAME,
             #[cfg(target_os = "android")]
             NativeWindow::Android { .. } => ash::khr::android_surface::NAME,
@@ -766,17 +767,17 @@ impl NativeWindow {
                 let info = vk::Win32SurfaceCreateInfoKHR::default().hwnd(hwnd).hinstance(hinstance);
                 unsafe { ash::khr::win32_surface::Instance::new(entry, instance).create_win32_surface(&info, None) }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             NativeWindow::Metal { layer } => {
                 let info = vk::MetalSurfaceCreateInfoEXT::default().layer(layer.cast_const());
                 unsafe { ash::ext::metal_surface::Instance::new(entry, instance).create_metal_surface(&info, None) }
             }
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
             NativeWindow::Xlib { display, window } => {
                 let info = vk::XlibSurfaceCreateInfoKHR::default().dpy(display as *mut vk::Display).window(window as vk::Window);
                 unsafe { ash::khr::xlib_surface::Instance::new(entry, instance).create_xlib_surface(&info, None) }
             }
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
             NativeWindow::Wayland { display, surface } => {
                 let info = vk::WaylandSurfaceCreateInfoKHR::default().display(display as *mut vk::wl_display).surface(surface as *mut vk::wl_surface);
                 unsafe { ash::khr::wayland_surface::Instance::new(entry, instance).create_wayland_surface(&info, None) }
@@ -1010,11 +1011,47 @@ fn load_vulkan() -> Result<Loader> {
         Ok(None) => {}
         Err(e) => eprintln!("[render] the custom Vulkan driver did not load ({e}): the system's is used"),
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    {
+        ios_moltenvk().map(|entry| Loader { entry })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let loader = if cfg!(windows) { "vulkan-1.dll" } else { "libvulkan.so.1" };
         unsafe { ash::Entry::load() }.map(|entry| Loader { entry }).map_err(|e| format!("the Vulkan loader ({loader}) is not available: {e}"))
     }
+}
+
+/// Vulkan on iOS: MoltenVK, which is the whole of Vulkan there (iOS has no Vulkan loader). It is
+/// linked into the app statically (MoltenVK's `.xcframework`), and the program's own
+/// `vkGetInstanceProcAddr` is taken; the build exports that one symbol (`ios/build-ipa.sh`). An app
+/// that carries MoltenVK as a framework of its own instead (`Frameworks/MoltenVK.framework`) has
+/// it opened from there. Nothing outside the signed app is ever loaded.
+#[cfg(target_os = "ios")]
+fn ios_moltenvk() -> Result<ash::Entry> {
+    // SAFETY: the symbol is Vulkan's entry point, of the type ash declares; the program's own image
+    // and a framework of the app stay loaded for the program's life.
+    unsafe {
+        let this = libloading::os::unix::Library::this();
+        if let Ok(get_instance_proc_addr) = this.get::<vk::PFN_vkGetInstanceProcAddr>(b"vkGetInstanceProcAddr\0").map(|f| *f) {
+            std::mem::forget(this);
+            eprintln!("[render] Vulkan: MoltenVK linked into the app");
+            return Ok(ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr }));
+        }
+    }
+    let app = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
+    let places = [app.join("Frameworks/MoltenVK.framework/MoltenVK"), app.join("Frameworks/libMoltenVK.dylib")];
+    let mut tried = Vec::new();
+    for place in places.iter().filter(|p| p.is_file()) {
+        match unsafe { ash::Entry::load_from(place) } {
+            Ok(entry) => {
+                eprintln!("[render] Vulkan: MoltenVK from {}", place.display());
+                return Ok(entry);
+            }
+            Err(e) => tried.push(format!("{}: {e}", place.display())),
+        }
+    }
+    Err(format!("MoltenVK is neither linked into the app nor in its Frameworks folder ({}): the IPA was built without it", tried.join("; ")))
 }
 
 /// A Vulkan driver of the player's choosing (Mesa's Turnip) in place of the system's, opened
@@ -1541,8 +1578,8 @@ impl Gpu {
         let caps2 = offered(ash::khr::get_surface_capabilities2::NAME);
         let mut extensions = vec![ash::khr::surface::NAME.as_ptr(), window.extension().as_ptr()];
         // A driver that is not a full Vulkan one (MoltenVK) is listed only by asking for it. Only
-        // macOS asks: elsewhere such a driver is not one to play on.
-        let instance_flags = if cfg!(target_os = "macos") && offered(ash::khr::portability_enumeration::NAME) {
+        // macOS and iOS ask: elsewhere such a driver is not one to play on.
+        let instance_flags = if cfg!(any(target_os = "macos", target_os = "ios")) && offered(ash::khr::portability_enumeration::NAME) {
             extensions.push(ash::khr::portability_enumeration::NAME.as_ptr());
             vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
         } else {
@@ -1605,7 +1642,7 @@ impl Gpu {
                 .ty(vk::LayerSettingTypeEXT::BOOL32)
         }];
         let mut layer_settings = vk::LayerSettingsCreateInfoEXT::default().settings(&fast_math);
-        let set_fast_math = cfg!(target_os = "macos") && offered(ash::ext::layer_settings::NAME) && std::env::var_os("MVK_CONFIG_FAST_MATH_ENABLED").is_none();
+        let set_fast_math = cfg!(any(target_os = "macos", target_os = "ios")) && offered(ash::ext::layer_settings::NAME) && std::env::var_os("MVK_CONFIG_FAST_MATH_ENABLED").is_none();
         if set_fast_math {
             extensions.push(ash::ext::layer_settings::NAME.as_ptr());
         }
@@ -1787,7 +1824,8 @@ impl Gpu {
         let mut rt12 = vk::PhysicalDeviceVulkan12Features::default();
         let rt_extensions = [ash::khr::acceleration_structure::NAME, ash::khr::ray_query::NAME, ash::khr::deferred_host_operations::NAME];
         let rt_said = std::env::var("SB4_RAY_TRACING").unwrap_or_default();
-        let rt_wanted = if cfg!(target_os = "android") { rt_said.eq_ignore_ascii_case("on") } else { !rt_said.eq_ignore_ascii_case("off") };
+        // (MoltenVK has no ray tracing: on iOS it is asked for only as on Android, by name.)
+        let rt_wanted = if cfg!(any(target_os = "android", target_os = "ios")) { rt_said.eq_ignore_ascii_case("on") } else { !rt_said.eq_ignore_ascii_case("off") };
         if rt_wanted && rt_extensions.iter().all(|&n| has(n)) {
             let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut rt_accel).push_next(&mut rt_query).push_next(&mut rt12);
             unsafe { instance.get_physical_device_features2(physical, &mut query) };
@@ -2221,7 +2259,7 @@ impl Gpu {
     }
 
     /// Android: the window draws on another surface from now on ([`Gpu::remake_surface`] takes it).
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     pub fn set_window(&mut self, window: NativeWindow) {
         self.window = window;
     }
@@ -2319,7 +2357,10 @@ impl Gpu {
     /// Whether the window is a Wayland one.
     #[cfg(not(any(windows, target_os = "macos")))]
     pub fn on_wayland(&self) -> bool {
-        matches!(self.window, NativeWindow::Wayland { .. })
+        #[cfg(not(target_os = "ios"))]
+        return matches!(self.window, NativeWindow::Wayland { .. });
+        #[cfg(target_os = "ios")]
+        false
     }
 
     /// Whether low latency is done by the game's own pacing, with no Reflex: on a Mac, wherever

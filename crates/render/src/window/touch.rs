@@ -12,7 +12,7 @@ use std::time::Instant;
 
 /// What a finger did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(phone), allow(dead_code))]
 pub(super) enum Did {
     Land,
     Move,

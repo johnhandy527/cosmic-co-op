@@ -1,6 +1,9 @@
 //! The game executable: loads the game's code and boot state into guest memory, installs the
 //! console layer, and runs the recompiled entry point.
 #![deny(unsafe_op_in_unsafe_fn)]
+// On iOS UIKit owns the first thread: `ios::main` is the C entry point, and runs `main` below
+// through SDL once the app has launched.
+#![cfg_attr(target_os = "ios", no_main)]
 
 #[macro_use(eprintln)]
 extern crate sb4_runtime;
@@ -8,6 +11,8 @@ extern crate sb4_runtime;
 mod aim;
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "ios")]
+mod ios;
 mod bank_limit;
 mod character;
 mod character_icons;
@@ -718,6 +723,8 @@ fn find_disc(given: Option<&Path>, game: &sb4_settings::GameSettings) -> Result<
     if let Some(root) = checkout_game_dir().as_deref().and_then(Path::parent) {
         places.push(root.join("extracted"));
     }
+    #[cfg(target_os = "ios")]
+    places.extend(ios::game_files());
     places.push(PathBuf::from("../extracted"));
     if let Some(found) = places.iter().find_map(|dir| game_files_in(dir)) {
         return Ok(found);
@@ -780,7 +787,9 @@ fn kits_dir() -> Option<PathBuf> {
 fn find_nand(given: Option<PathBuf>) -> PathBuf {
     #[cfg(target_os = "macos")]
     let in_bundle = std::env::current_exe().ok().filter(|exe| sb4_settings::app_bundle(exe).is_some()).map(|_| sb4_settings::Settings::bundle_nand_dir());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    let in_bundle = ios::nand();
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let in_bundle = None;
     given
         .or(in_bundle)
@@ -1316,8 +1325,9 @@ impl sb4_render::MenuHost for MenuHost {
     }
 
     fn restart(&self) -> i32 {
-        // On Android the app starts the game: this process is Android's own program.
-        if cfg!(target_os = "android") {
+        // On Android the app starts the game: this process is Android's own program. An iOS app
+        // cannot start itself again: it ends, and the player opens it again.
+        if cfg!(any(target_os = "android", target_os = "ios")) {
             return sb4_settings::RESTART_EXIT_CODE;
         }
         if let Some(launcher) = self.from_launcher.filter(|&launcher| process_runs(launcher)) {

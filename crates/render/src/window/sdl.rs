@@ -13,7 +13,7 @@
 
 use super::{APP, App, FOCUSED, MESSAGES_EVERY, Placed, VR_MESSAGES_EVERY, VrStep, Wake, WindowShape, cursor_hidden, fail, finish_create, focus, key_event, mouse_button};
 use super::{mouse_leave, mouse_move, settle_now, shutdown, waiting, wheel, with_app};
-#[cfg(target_os = "android")]
+#[cfg(phone)]
 use super::{MENU_SHOWN, Screen, mouse_held, on_a_phone, toggle_menu, touch};
 use crate::Options;
 use crate::gpu::NativeWindow;
@@ -38,7 +38,12 @@ const MINIMIZED: u64 = 0x40;
 const MAXIMIZED: u64 = 0x80;
 const INPUT_FOCUS: u64 = 0x200;
 const HIGH_PIXEL_DENSITY: u64 = 0x2000;
+#[cfg(not(target_os = "ios"))]
 const VULKAN: u64 = 0x1000_0000;
+/// `SDL_WINDOW_METAL`: on iOS the window is made for Metal, and Vulkan (MoltenVK, linked into the
+/// app) draws on the `CAMetalLayer` of a view SDL adds to it; SDL is not to load Vulkan itself.
+#[cfg(target_os = "ios")]
+const METAL: u64 = 0x2000_0000;
 
 /// `SDL_WINDOWPOS_CENTERED_DISPLAY(display)`.
 fn centred_on(display: u32) -> c_int {
@@ -61,12 +66,20 @@ struct Api {
     get_window_flags: unsafe extern "C" fn(SdlWindow) -> u64,
     get_window_size_in_pixels: unsafe extern "C" fn(SdlWindow, *mut c_int, *mut c_int) -> bool,
     get_window_pixel_density: unsafe extern "C" fn(SdlWindow) -> f32,
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     get_window_display_scale: unsafe extern "C" fn(SdlWindow) -> f32,
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     get_window_safe_area: unsafe extern "C" fn(SdlWindow, *mut Rect) -> bool,
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     get_window_properties: unsafe extern "C" fn(SdlWindow) -> u32,
+    /// `SDL_Metal_CreateView` and `SDL_Metal_GetLayer`: the view of the window Vulkan draws on.
+    #[cfg(target_os = "ios")]
+    metal_create_view: unsafe extern "C" fn(SdlWindow) -> *mut c_void,
+    #[cfg(target_os = "ios")]
+    metal_get_layer: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     get_pointer_property: unsafe extern "C" fn(u32, *const c_char, *mut c_void) -> *mut c_void,
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     get_number_property: unsafe extern "C" fn(u32, *const c_char, i64) -> i64,
     show_window: unsafe extern "C" fn(SdlWindow) -> bool,
     hide_window: unsafe extern "C" fn(SdlWindow) -> bool,
@@ -115,11 +128,15 @@ impl Api {
             get_window_flags: function!("SDL_GetWindowFlags"),
             get_window_size_in_pixels: function!("SDL_GetWindowSizeInPixels"),
             get_window_pixel_density: function!("SDL_GetWindowPixelDensity"),
-            #[cfg(target_os = "android")]
+            #[cfg(phone)]
             get_window_display_scale: function!("SDL_GetWindowDisplayScale"),
-            #[cfg(target_os = "android")]
+            #[cfg(phone)]
             get_window_safe_area: function!("SDL_GetWindowSafeArea"),
             get_window_properties: function!("SDL_GetWindowProperties"),
+            #[cfg(target_os = "ios")]
+            metal_create_view: function!("SDL_Metal_CreateView"),
+            #[cfg(target_os = "ios")]
+            metal_get_layer: function!("SDL_Metal_GetLayer"),
             get_pointer_property: function!("SDL_GetPointerProperty"),
             get_number_property: function!("SDL_GetNumberProperty"),
             show_window: function!("SDL_ShowWindow"),
@@ -451,7 +468,27 @@ fn set_icon(window: SdlWindow) {
     }
 }
 
+/// What Vulkan draws on, on iOS: the `CAMetalLayer` of a Metal view SDL adds to the window, made
+/// once and kept for as long as the window is (the app coming back from the background asks again,
+/// and gets the same one).
+#[cfg(target_os = "ios")]
+fn surface_of(window: SdlWindow) -> Result<NativeWindow, String> {
+    let api = api();
+    static VIEW: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    let mut view = VIEW.load(Ordering::Relaxed);
+    if view.is_null() {
+        view = unsafe { (api.metal_create_view)(window) };
+        VIEW.store(view, Ordering::Relaxed);
+    }
+    let layer = if view.is_null() { std::ptr::null_mut() } else { unsafe { (api.metal_get_layer)(view) } };
+    if layer.is_null() {
+        return Err(format!("SDL made no Metal view for the window to draw on: {}", sb4_sdl::error()));
+    }
+    Ok(NativeWindow::Metal { layer })
+}
+
 /// What Vulkan draws on: the window's Wayland surface, or its X11 window.
+#[cfg(not(target_os = "ios"))]
 fn surface_of(window: SdlWindow) -> Result<NativeWindow, String> {
     let api = api();
     let props = unsafe { (api.get_window_properties)(window) };
@@ -472,7 +509,7 @@ fn surface_of(window: SdlWindow) -> Result<NativeWindow, String> {
     if !display.is_null() && window != 0 {
         return Ok(NativeWindow::Xlib { display: display as usize, window: window as u64 });
     }
-    Err(if cfg!(target_os = "android") { "the app's window has nothing to draw on yet" } else { "SDL's window is neither a Wayland nor an X11 one: Vulkan cannot draw on it" }.into())
+    Err(if cfg!(phone) { "the app's window has nothing to draw on yet" } else { "SDL's window is neither a Wayland nor an X11 one: Vulkan cannot draw on it" }.into())
 }
 
 /// Opens the window (framed, borderless or fullscreen, on the monitor the settings choose), starts
@@ -504,10 +541,10 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     #[cfg(target_os = "android")]
     sb4_sdl::hint(c"SDL_ANDROID_TRAP_BACK_BUTTON", c"1");
     // SDL lets a window that can be resized turn upright, whatever the app's manifest says.
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     sb4_sdl::hint(c"SDL_ORIENTATIONS", c"LandscapeLeft LandscapeRight");
     // Nor is a real mouse to be a finger too.
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     sb4_sdl::hint(c"SDL_MOUSE_TOUCH_EVENTS", c"0");
     if options.background {
         sb4_sdl::hint(c"SDL_WINDOW_ACTIVATE_WHEN_SHOWN", c"0");
@@ -531,7 +568,10 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     // Always keep RESIZABLE enabled on Linux/Wayland so tiling compositors (Hyprland, Sway)
     // and compositor un-fullscreen shortcuts can resize the surface cleanly instead of clipping
     // to a fixed initial buffer size.
+    #[cfg(not(target_os = "ios"))]
     let flags = VULKAN | HIGH_PIXEL_DENSITY | HIDDEN | RESIZABLE;
+    #[cfg(target_os = "ios")]
+    let flags = METAL | HIGH_PIXEL_DENSITY | HIDDEN | RESIZABLE;
     let (init_w, init_h) = ((display.width as c_int).max(320), (display.height as c_int).max(200));
     let window = unsafe { (api.create_window)(title.as_ptr(), init_w, init_h, flags) };
     if window.is_null() {
@@ -567,6 +607,9 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
     }
     let flags = unsafe { (api.get_window_flags)(window) };
     let on = unsafe { (api.get_display_for_window)(window) };
+    #[cfg(target_os = "ios")]
+    let driver = "UIKit (Metal)";
+    #[cfg(not(target_os = "ios"))]
     let driver = match surface {
         NativeWindow::Wayland { .. } => "Wayland",
         #[cfg(target_os = "android")]
@@ -595,7 +638,7 @@ pub fn create(options: Options) -> Result<(Display, FrameSink), String> {
 }
 
 /// Android: the app left the screen (see `handle`).
-#[cfg(target_os = "android")]
+#[cfg(phone)]
 fn leave_the_screen() {
     if let Some(host) = with_app(|app| app.menu.host.clone()).flatten() {
         host.before_background(&mut || {
@@ -683,11 +726,11 @@ fn handle(event: &Event, user: u32) {
             // Android: once this is handled SDL holds this thread until the app is back, and the
             // system may end the program before it is: a save being written is finished first,
             // the game held still, and what must outlive it written.
-            #[cfg(target_os = "android")]
+            #[cfg(phone)]
             if !was_unseen {
                 leave_the_screen();
             }
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(phone))]
             let _ = was_unseen;
         }
         // Covered whole, or on a workspace that does not show: it keeps its swapchain, to be
@@ -700,7 +743,7 @@ fn handle(event: &Event, user: u32) {
             // Android: the surface the window had went as the app left the screen, and it has
             // another now; while it has none yet nothing can be shown, and a later one of these
             // events tells of it.
-            #[cfg(target_os = "android")]
+            #[cfg(phone)]
             if UNSEEN.with(|u| u.get()) {
                 let taken = with_app(|app| {
                     let surface = surface_of(app.platform.window).ok()?;
@@ -767,7 +810,7 @@ fn handle(event: &Event, user: u32) {
             }
         }
         // Each finger on Android's screen: the controls over the picture and the pointer are theirs.
-        #[cfg(target_os = "android")]
+        #[cfg(phone)]
         event::FINGER_DOWN | event::FINGER_MOTION | event::FINGER_UP | event::FINGER_CANCELED => {
             let did = match kind {
                 event::FINGER_DOWN => touch::Did::Land,
@@ -783,7 +826,7 @@ fn handle(event: &Event, user: u32) {
         }
         // SDL also makes the first finger a mouse, and a pen both a finger and a mouse (`which` @20
         // tells): the settings menu's alone.
-        #[cfg(target_os = "android")]
+        #[cfg(phone)]
         event::MOUSE_MOTION if event.u32(20) >= event::PEN_MOUSE && !fingers_are_the_mouse() => {}
         event::MOUSE_MOTION => {
             // SDL_MouseMotionEvent: x @28, y @32, in the window's units.
@@ -808,7 +851,7 @@ fn handle(event: &Event, user: u32) {
             // window comes too.)
             let (size, x, y) = pixel_point(event.f32(28), event.f32(32));
             // (One that went down in the settings menu is let go wherever it is.)
-            #[cfg(target_os = "android")]
+            #[cfg(phone)]
             if event.u32(20) >= event::PEN_MOUSE && !fingers_are_the_mouse() && (down || !mouse_held(button)) {
                 return;
             }
@@ -833,7 +876,7 @@ fn pixel_point(x: f32, y: f32) -> ((u32, u32), i32, i32) {
 }
 
 /// Notes how much room there is on the phone's screen, `size` pixels large.
-#[cfg(target_os = "android")]
+#[cfg(phone)]
 fn look_at_room(window: SdlWindow, size: (u32, u32)) {
     if size == (0, 0) {
         return;
@@ -852,7 +895,7 @@ fn look_at_room(window: SdlWindow, size: (u32, u32)) {
 
 /// Tells the renderer the window's size in pixels.
 fn tell_size(app: &mut App, size: (u32, u32)) {
-    #[cfg(target_os = "android")]
+    #[cfg(phone)]
     look_at_room(app.platform.window, size);
     if TOLD.with(|t| t.get()) == size {
         return;
@@ -879,7 +922,7 @@ fn sync_cursor() {
 }
 
 /// Whether what is open hears fingers as the mouse SDL also makes of them.
-#[cfg(target_os = "android")]
+#[cfg(phone)]
 fn fingers_are_the_mouse() -> bool {
     MENU_SHOWN.with(|m| m.get()) || crate::coop_panel::list_held()
 }
