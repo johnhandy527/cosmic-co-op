@@ -67,10 +67,15 @@ Interpreter::~Interpreter() = default;
 
 void Interpreter::enableJit(bool on) {
 #if G2C_HAS_PPC_JIT
-    if (on && !mJit) mJit = std::make_unique<Jit>(c, *this);
+    if (on && !mJit) {
+        mJit = std::make_unique<Jit>(c, *this);
+        // No executable memory here (iOS without JIT enabled, a hardened runtime, ...): the
+        // interpreter runs everything, and jitStatus() says why.
+        if (!mJit->usable()) mJit.reset();
+    }
     if (!on) mJit.reset();
 #else
-    // The interpreter is the only execution backend on non-x86 targets.
+    // The interpreter is the only execution backend on targets without a JIT backend.
     (void)on;
     mJit.reset();
 #endif
@@ -88,7 +93,7 @@ void Interpreter::syncTimeForJit() {
 bool Interpreter::execForJit(u32 w, u32 pc) {
     if ((w >> 26) == 31) {  // the timebase and decrementer are brought up to date before linked code uses them
         const u32 xo = (w >> 1) & 0x3FF, spr = ((w >> 16) & 31) | (((w >> 11) & 31) << 5);
-        if (xo == 371 || (xo == 339 && (spr == 22 || spr == 268 || spr == 269)) || (xo == 467 && (spr == 22 || spr == 284 || spr == 285))) syncTimeForJit();
+        if (xo == 371 || ((xo == 339 || xo == 467) && (spr == 22 || spr == 268 || spr == 269 || spr == 284 || spr == 285))) syncTimeForJit();
     }
     c.pc = pc + 4;
     try {

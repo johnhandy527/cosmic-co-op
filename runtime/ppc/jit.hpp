@@ -1,6 +1,7 @@
 #pragma once
 
-// x86-64 block JIT for the Broadway CPU (Phase 5).
+// Block JIT for the Broadway CPU (Phase 5): x86-64 (jit.cpp, xbyak) and arm64 (jit_arm64.cpp, the
+// in-tree a64_emitter.hpp). Both implement this interface; jit_stub.cpp is the interpreter-only one.
 //
 // A block is a straight run of guest instructions starting at some PC and ending at the first
 // control-flow or state-changing instruction (branch, rfi, sc, mtmsr, mtspr to a system
@@ -23,7 +24,7 @@
 
 #if defined(G2C_HAS_PPC_JIT)
 #define G2C_HAS_JIT G2C_HAS_PPC_JIT
-#elif (defined(_M_X64) || defined(__x86_64__)) && !defined(G2C_INTERPRETER_ONLY)
+#elif (defined(_M_X64) || defined(__x86_64__) || defined(__aarch64__)) && !defined(G2C_INTERPRETER_ONLY)
 #define G2C_HAS_JIT 1
 #else
 #define G2C_HAS_JIT 0
@@ -41,6 +42,10 @@ namespace g2c {
 extern u64 gJitFallbackHist[65536];
 u32 jitOpKey(u32 w);
 std::string jitOpName(u32 key);
+
+// What runs the guest code, for logs and the iOS perf line: "JIT (...)" once a JIT was made and is
+// usable, otherwise "INTERP: <why>" (no JIT in this build, the platform gave no executable memory, ...).
+std::string jitStatus();
 
 class Interpreter;
 struct JitEmitter;
@@ -60,6 +65,11 @@ public:
 
     Jit(CpuContext& c, Interpreter& interp);
     ~Jit();
+
+    // False when this JIT cannot run code (no executable memory on this platform or process, see
+    // jit_memory.hpp): Interpreter::enableJit then drops it and runs the interpreter. Nothing else
+    // may be called on an unusable Jit.
+    bool usable() const;
 
     // Block starting at pc (compiled on first use); nullptr if nothing can be compiled there.
     Block* lookup(u32 pc);
@@ -99,6 +109,7 @@ private:
     using EnterFn = u32 (*)(CpuContext*, const void*);
     Block* compile(u32 pc, const u32* words, u32 count);
     void emitThunks();
+    void probeFma();  // arm64: which FMA sequence matches the interpreter
     void link(u8* site, Block& target);
     void unlink(Block& blk);
     void linkNewBlock(Block& blk);
