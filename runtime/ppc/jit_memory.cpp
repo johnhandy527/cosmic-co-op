@@ -109,10 +109,10 @@ int iosMajor() {
 }
 
 // The Trusted Execution Monitor (iOS 26 on A15 / M2 and later): the debugger must prepare every
-// executable page. Found by its firmware image in the preboot volume; when the volume cannot be
-// read the answer is yes, since preparing pages a device did not need costs only time.
-bool deviceHasTxm() {
-    if (iosMajor() < 26) return false;
+// executable page. Found by its firmware image in the preboot volume: 0 no, 1 yes, 2 unknown (iOS 26
+// or later and the volume cannot be read from the app's sandbox).
+int deviceHasTxm() {
+    if (iosMajor() < 26) return 0;
     bool checked = false, has = false;
     auto scan = [&](const char* base, std::size_t uuidLen) {
         DIR* d = opendir(base);
@@ -138,7 +138,7 @@ bool deviceHasTxm() {
     };
     scan("/System/Volumes/Preboot", 36);
     if (!has) scan("/private/preboot", 96);
-    return has || !checked;
+    return has ? 1 : checked ? 0 : 2;
 }
 
 // StikDebug's universal protocol (StikJIT INTEGRATION.md, "Implement the universal protocol"),
@@ -210,11 +210,16 @@ bool iosAcquire(std::size_t bytes, JitCode& out, std::string& how, std::string& 
         why = "JIT is not enabled for this app (enable it in SideInstaller: Tools > JIT, or StikDebug)";
         return false;
     }
-    const bool txm = deviceHasTxm();
+    // Whether to ask the debugger to prepare the region: on a TXM device always (it must be attached
+    // then: SideInstaller and StikDebug's universal script stay attached and answer), and when TXM
+    // cannot be told on iOS 26+ only while a debugger is attached. A device without TXM needs only
+    // CS_DEBUGGED (the debugger attached once and let go).
+    const int txmState = deviceHasTxm();
     const bool attached = traced();
-    if (txm && !attached) {
-        why = "this device needs its debugger attached to prepare JIT memory (iOS 26 TXM): enable JIT with "
-              "StikDebug using the universal script";
+    const bool txm = txmState == 1 || (txmState == 2 && attached);
+    if (txmState == 1 && !attached) {
+        why = "this device needs the debugger attached to prepare JIT memory (iOS 26 TXM): enable JIT in "
+              "SideInstaller (script Auto or Universal) or StikDebug (universal.js)";
         return false;
     }
     void* rx = mmap(nullptr, bytes, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
